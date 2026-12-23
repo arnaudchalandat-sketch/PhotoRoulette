@@ -5,12 +5,17 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Sounds, computed by the app, and vibrations. The volume is the one of the media, as in other games. */
 final class Effects {
@@ -22,10 +27,15 @@ final class Effects {
     private final Map<String, AudioTrack[]> tracks = new HashMap<>();
     private final Map<String, Integer> turns = new HashMap<>();
     private AudioTrack music;
+    /** Talking to the sound system takes a few milliseconds: never on the display thread, and always in order. */
+    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final AtomicBoolean clicking = new AtomicBoolean();
+    private long buzzedAt;
 
     Effects(Context context) {
         audio = context.getSystemService(AudioManager.class);
         vibrator = context.getSystemService(Vibrator.class);
+        worker.allowCoreThreadTimeOut(true);
     }
 
     void round() {
@@ -54,10 +64,16 @@ final class Effects {
 
     /** One peg of the wheel on the home page. */
     void click(float strength) {
-        play("click", 0.3f + 0.7f * strength);
-        if (vibrator != null && vibrator.hasVibrator() && Settings.on(Settings.VIBRATION)) {
+        // At full speed, a click that would come late is dropped.
+        if (!clicking.compareAndSet(false, true)) return;
+        worker.execute(() -> {
+            clicking.set(false);
+            sound("click", 0.3f + 0.7f * strength);
+            long now = SystemClock.uptimeMillis();
+            if (now - buzzedAt < 45 || vibrator == null || !vibrator.hasVibrator() || !Settings.on(Settings.VIBRATION)) return;
+            buzzedAt = now;
             vibrator.vibrate(VibrationEffect.createOneShot(8, 40 + (int) (120 * strength)));
-        }
+        });
     }
 
     void wheelStopped() {
@@ -82,12 +98,20 @@ final class Effects {
     }
 
     void startMusic() {
+        worker.execute(this::openMusic);
+    }
+
+    private void openMusic() {
         if (!audible(Settings.MUSIC) || music != null) return;
         music = track(musicSamples(), true);
         if (music != null) music.play();
     }
 
     void stopMusic() {
+        worker.execute(this::closeMusic);
+    }
+
+    private void closeMusic() {
         if (music != null) music.release();
         music = null;
     }
@@ -161,6 +185,10 @@ final class Effects {
     }
 
     private void play(String name, float volume) {
+        worker.execute(() -> sound(name, volume));
+    }
+
+    private void sound(String name, float volume) {
         if (!audible(Settings.SOUND)) return;
         AudioTrack[] copies = tracks.computeIfAbsent(name, key -> new AudioTrack["click".equals(key) ? 6 : 1]);
         int turn = turns.merge(name, 1, Integer::sum) % copies.length;
@@ -207,8 +235,10 @@ final class Effects {
     }
 
     private void vibrate(long... pattern) {
-        if (vibrator != null && vibrator.hasVibrator() && Settings.on(Settings.VIBRATION)) {
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1));
-        }
+        worker.execute(() -> {
+            if (vibrator != null && vibrator.hasVibrator() && Settings.on(Settings.VIBRATION)) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1));
+            }
+        });
     }
 }

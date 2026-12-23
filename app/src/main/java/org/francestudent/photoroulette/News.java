@@ -15,15 +15,18 @@ final class News {
     }
 
     private static int[] codes() {
-        return new int[]{11, 9, 8};
+        return new int[]{12, 11, 9, 8};
     }
 
     private static String name(int code) {
-        return code == 11 ? "0.7.0" : code == 9 ? "0.6.0" : "0.5.0";
+        return code == 12 ? "0.7.1" : code == 11 ? "0.7.0" : code == 9 ? "0.6.0" : "0.5.0";
     }
 
     /** Title, then details, in pairs. */
     private static String[] changes(int code) {
+        if (code == 12) return new String[]{
+            T.s("Une roue fluide", "A smooth wheel"),
+            T.s("Elle ne rame plus, même à pleine vitesse.", "It no longer stutters, even at full speed.")};
         if (code == 11) return new String[]{
             T.s("Une vraie roue", "A real wheel"),
             T.s("Les picots la freinent et font plier la flèche. Lance-la avec le doigt et retiens ton souffle à la fin.",

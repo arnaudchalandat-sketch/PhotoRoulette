@@ -1,10 +1,12 @@
 package org.francestudent.photoroulette;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
@@ -35,6 +37,11 @@ final class Wheel extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private final Paint smooth = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final RectF place = new RectF();
+    private final Bitmap[] monsters = new Bitmap[6];
+    private Bitmap disc;
+    private Bitmap hub;
     private final int[] seeds = new int[6];
     private final Random random = new Random();
     private Events events;
@@ -188,60 +195,92 @@ final class Wheel extends View {
     }
 
     @Override
-    protected void onDraw(Canvas canvas) {
-        long now = SystemClock.uptimeMillis();
-        boolean moving = Ui.animated();
-        advance(last == 0 || !moving ? 0 : Math.min(50, now - last) / 1000f);
-        last = now;
-
-        float cx = getWidth() / 2f;
-        float pin = Ui.dp(16);
-        float r = Math.min(getWidth(), getHeight() - pin) / 2f - Ui.dp(4);
-        float cy = pin + r;
+    protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        // Drawn once: turning pictures costs almost nothing, drawing every line again does.
+        float r = Math.min(width, height - Ui.dp(16)) / 2f - Ui.dp(4);
+        if (r <= Ui.dp(20)) return;
+        float inner = r - Ui.dp(18);
         float line = Ui.dp(3);
+        int side = (int) Math.ceil(2 * r) + 4;
+        disc = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(disc);
+        float c = side / 2f;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Ui.INK);
-        canvas.drawCircle(cx, cy + Ui.dp(6), r, paint);
-        canvas.drawCircle(cx, cy, r, paint);
-
-        canvas.save();
-        canvas.rotate(angle, cx, cy);
-        float inner = r - Ui.dp(18);
+        canvas.drawCircle(c, c, r, paint);
         for (int i = 0; i < 6; i++) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Ui.PLAYER_COLORS[i]);
-            canvas.drawArc(cx - inner, cy - inner, cx + inner, cy + inner, -120 + i * 60, 60, true, paint);
+            canvas.drawArc(c - inner, c - inner, c + inner, c + inner, -120 + i * 60, 60, true, paint);
             Ui.ink(paint);
             paint.setStrokeWidth(line);
-            canvas.drawArc(cx - inner, cy - inner, cx + inner, cy + inner, -120 + i * 60, 60, true, paint);
+            canvas.drawArc(c - inner, c - inner, c + inner, c + inner, -120 + i * 60, 60, true, paint);
         }
+        paint.setStyle(Paint.Style.FILL);
+        for (int i = 0; i < 18; i++) {
+            double a = Math.toRadians(i * STEP);
+            paint.setColor(i % 2 == 0 ? Ui.YELLOW : Color.WHITE);
+            canvas.drawCircle(c + (float) Math.cos(a) * (r - Ui.dp(9)), c + (float) Math.sin(a) * (r - Ui.dp(9)), Ui.dp(4), paint);
+        }
+        float size = inner * 0.27f;
+        int box = (int) Math.ceil(size * 2.4f);
+        for (int i = 0; i < 6; i++) {
+            monsters[i] = Bitmap.createBitmap(box, box, Bitmap.Config.ARGB_8888);
+            Ui.monster(new Canvas(monsters[i]), box / 2f, box / 2f, size, Ui.PLAYER_COLORS[(i + 3) % 6], seeds[i], paint, path);
+        }
+        int center = (int) Math.ceil(inner * 0.52f + line) + 4;
+        hub = Bitmap.createBitmap(center, center, Bitmap.Config.ARGB_8888);
+        canvas = new Canvas(hub);
+        c = center / 2f;
+        paint.setStrokeWidth(line);
+        Ui.disc(canvas, c, c, inner * 0.26f, Color.WHITE, paint);
+        Ui.disc(canvas, c, c, inner * 0.17f, Ui.BLUE, paint);
+        Ui.disc(canvas, c, c, inner * 0.08f, Ui.INK, paint);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Color.WHITE);
+        canvas.drawCircle(c + inner * 0.08f, c - inner * 0.08f, inner * 0.035f, paint);
+    }
+
+    private void centered(Canvas canvas, Bitmap bitmap, float x, float y, float size) {
+        float half = bitmap.getWidth() / 2f * size;
+        place.set(x - half, y - half, x + half, y + half);
+        canvas.drawBitmap(bitmap, null, place, smooth);
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        if (disc == null) return;
+        // Time of the frame, steadier than the time at which it is drawn.
+        long now = getDrawingTime();
+        boolean moving = Ui.animated();
+        advance(last == 0 || !moving ? 0 : Math.max(0, Math.min(50, now - last)) / 1000f);
+        last = now;
+
+        float cx = getWidth() / 2f;
+        float r = Math.min(getWidth(), getHeight() - Ui.dp(16)) / 2f - Ui.dp(4);
+        float cy = Ui.dp(16) + r;
+        float inner = r - Ui.dp(18);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Ui.INK);
+        canvas.drawCircle(cx, cy + Ui.dp(6), r, paint);
+        canvas.save();
+        canvas.rotate(angle, cx, cy);
+        centered(canvas, disc, cx, cy, 1);
         float since = (now - wonAt) / 1000f;
         for (int i = 0; i < 6; i++) {
             // The monster under the pointer jumps for joy.
             float size = i == winner && moving && since < 1.5f ? 1 + 0.35f * (float) (Math.exp(-2.5 * since) * Math.abs(Math.sin(9 * since))) : 1;
             canvas.save();
             canvas.rotate(i * 60, cx, cy);
-            Ui.monster(canvas, cx, cy - inner * 0.65f, inner * 0.27f * size, Ui.PLAYER_COLORS[(i + 3) % 6], seeds[i], paint, path);
+            centered(canvas, monsters[i], cx, cy - inner * 0.65f, size);
             canvas.restore();
         }
-        paint.setStyle(Paint.Style.FILL);
-        for (int i = 0; i < 18; i++) {
-            double a = Math.toRadians(i * STEP);
-            paint.setColor(i % 2 == 0 ? Ui.YELLOW : Color.WHITE);
-            canvas.drawCircle(cx + (float) Math.cos(a) * (r - Ui.dp(9)), cy + (float) Math.sin(a) * (r - Ui.dp(9)), Ui.dp(4), paint);
-        }
         canvas.restore();
-
-        paint.setStrokeWidth(line);
-        Ui.disc(canvas, cx, cy, inner * 0.26f, Color.WHITE, paint);
-        Ui.disc(canvas, cx, cy, inner * 0.17f, Ui.BLUE, paint);
-        Ui.disc(canvas, cx, cy, inner * 0.08f, Ui.INK, paint);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.WHITE);
-        canvas.drawCircle(cx + inner * 0.08f, cy - inner * 0.08f, inner * 0.035f, paint);
+        centered(canvas, hub, cx, cy, 1);
 
         canvas.save();
         canvas.rotate(-bend, cx, Ui.dp(4));
+        float line = Ui.dp(3);
         path.reset();
         path.moveTo(cx - Ui.dp(16), Ui.dp(3));
         path.lineTo(cx + Ui.dp(16), Ui.dp(3));

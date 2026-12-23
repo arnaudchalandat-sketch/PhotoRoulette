@@ -261,14 +261,20 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setBackground(new Ui.Sunburst(background));
+
         scroll.addView(view);
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        setContentView(scroll);
+        View rays = new View(this);
+        rays.setBackground(new Ui.Sunburst(background));
+        rays.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        FrameLayout page = new FrameLayout(this);
+        page.addView(rays, new FrameLayout.LayoutParams(-1, -1));
+        page.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(page);
         Window window = getWindow();
         window.setStatusBarColor(background);
         window.setNavigationBarColor(background);

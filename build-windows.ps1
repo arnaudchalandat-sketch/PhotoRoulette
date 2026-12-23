@@ -1,6 +1,6 @@
 # Public APK by default. -Owner builds the one that gives a phone the owner panel, once: the public updates keep it.
 # -Code and -Name build another version number, for instance to test an update.
-param([switch]$Owner, [int]$Code = 11, [string]$Name = '0.7.0')
+param([switch]$Owner, [int]$Code = 12, [string]$Name = '0.7.1')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"
