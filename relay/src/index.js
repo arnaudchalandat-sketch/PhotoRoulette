@@ -1,0 +1,691 @@
+// Photo Roulette server: one Room per game, one Stats object for the owner.
+// Photos and their keys arrive encrypted with a game key that only the phones know.
+import { DurableObject } from 'cloudflare:workers';
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const ROUTE = /^\/games\/([A-Z0-9]{6})(?:\/(join|ws|blobs\/([0-9a-f-]{36})))?$/;
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const CHUNK_BYTES = 1_500_000;
+const MAX_BLOB_BYTES = 8_000_000;
+const MAX_GAME_BYTES = 400_000_000;
+const MAX_PLAYERS = 10;
+const AWAY_IN_GAME = 30 * SECOND;
+const AWAY_IN_LOBBY = 5 * MINUTE;
+const ABANDONED = 5 * MINUTE;
+const KEEP_RANKING = 10 * MINUTE;
+const SILENT_SOCKET = 70 * SECOND;
+
+const DAILY_REQUESTS = 100_000;
+const STORAGE_BYTES = 5_000_000_000;
+const STOP_AT = 0.9;
+const GAMES_PER_HOUR_AND_ADDRESS = 30;
+
+const json = (data, status = 200) => Response.json(data, { status });
+const fail = (status, error) => json({ error }, status);
+const need = (condition, error) => { if (!condition) throw new Error(error); };
+const isText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
+const isInt = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+
+async function sha256(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const bearer = request => (request.headers.get('Authorization') ?? '').replace(/^Bearer /, '');
+
+export default {
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    const stats = env.STATS.get(env.STATS.idFromName('stats'));
+    if (path === '/admin') {
+      if (!env.OWNER_HASH || await sha256(bearer(request)) !== env.OWNER_HASH) return fail(403, 'owner_required');
+      const order = request.method === 'POST' ? await request.json() : {};
+      if (typeof order.paused === 'boolean') await stats.setPaused(order.paused);
+      const purged = order.purge === true ? await stats.purge() : undefined;
+      return json({ ...await stats.summary(), purged });
+    }
+    if (path === '/version') {
+      return json({ code: env.LATEST_CODE, name: env.LATEST_NAME, url: env.DOWNLOAD_URL || null });
+    }
+    const route = ROUTE.exec(path);
+    if (!route) return fail(404, 'not_found');
+    const token = bearer(request);
+    if (token.length < 40 || token.length > 100) return fail(401, 'token_required');
+    if (!route[2]) {
+      if (request.method !== 'PUT') return fail(405, 'method_not_allowed');
+      const refusal = await stats.admit(await sha256(request.headers.get('CF-Connecting-IP') ?? ''));
+      if (refusal) return fail(503, refusal);
+    }
+    return env.ROOMS.get(env.ROOMS.idFromName(route[1])).fetch(request);
+  },
+};
+
+export class Room extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.game = null;
+    this.requests = 0;
+    this.messages = 0;
+    // An unknown code must not write anything.
+    const exists = this.sql.exec("select 1 from sqlite_master where name = 'game'").toArray().length;
+    if (exists) {
+      const row = this.sql.exec('select data from game').toArray()[0];
+      if (row) {
+        this.game = JSON.parse(row.data);
+        // Not yet reported when the room went to sleep.
+        this.requests = this.game.requests ?? 0;
+        this.messages = this.game.messages ?? 0;
+      }
+    }
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  // ---- HTTP
+
+  async fetch(request) {
+    this.requests++;
+    const [, code, action, blob] = ROUTE.exec(new URL(request.url).pathname);
+    try {
+      const hash = await sha256(bearer(request));
+      if (!action) return await this.create(code, hash, await request.json());
+      need(this.game, 'game_not_found');
+      if (action === 'join') {
+        if (request.method !== 'POST') return fail(405, 'method_not_allowed');
+        return await this.join(hash, await request.json());
+      }
+      const me = this.game.players.find(player => player.hash === hash);
+      need(me && this.isActive(me), me?.status === 'kicked' ? 'player_kicked' : 'player_not_found');
+      if (blob) this.persist();
+      if (action === 'ws') return await this.connect(request, me);
+      if (!UUID.test(blob)) return fail(404, 'not_found');
+      if (request.method === 'GET') return this.readBlob(blob);
+      if (request.method !== 'PUT') return fail(405, 'method_not_allowed');
+      const length = Number(request.headers.get('Content-Length'));
+      if (!length || length > MAX_BLOB_BYTES) return fail(413, 'photo_too_large');
+      return this.saveBlob(blob, me, await request.arrayBuffer());
+    } catch (error) {
+      return fail(error.message === 'game_not_found' ? 404 : 400, error.message);
+    }
+  }
+
+  async create(code, hash, body) {
+    if (this.game) return fail(409, 'code_taken');
+    need(isInt(body.media_count, 3, 20) && isInt(body.response_seconds, 5, 120)
+      && isInt(body.next_delay_seconds, 0, 30), 'invalid_rules');
+    need(['automatic', 'host_controlled', 'all_confirm'].includes(body.progression), 'invalid_rules');
+    this.sql.exec(`
+      create table if not exists game (id integer primary key, data text not null);
+      create table if not exists blobs (id text primary key, player text not null, size integer not null);
+      create table if not exists chunks (blob text not null, position integer not null, data blob not null, primary key (blob, position));
+    `);
+    this.game = {
+      code, status: 'waiting', media_count: body.media_count, response_seconds: body.response_seconds,
+      next_delay_seconds: body.next_delay_seconds, progression: body.progression,
+      screenshots_allowed: body.screenshots_allowed === true,
+      players: [], media: [], round: null, emptySince: Date.now(), closeAt: null,
+    };
+    try {
+      const me = this.addPlayer(hash, body);
+      me.hasKey = true;
+      this.game.host = me.id;
+      await this.changed();
+      return json({ player: me.id, status: 'waiting' }, 201);
+    } catch (error) {
+      this.game = null;
+      throw error;
+    }
+  }
+
+  addPlayer(hash, body) {
+    const nickname = this.nickname(body, hash);
+    need(isText(body.public_key, 300), 'invalid_key');
+    const player = {
+      id: crypto.randomUUID(), hash, nickname, avatar: 'monster:0', publicKey: body.public_key,
+      hasKey: false, gameKey: null, status: 'connected', score: 0, awaySince: Date.now(),
+    };
+    this.game.players.push(player);
+    return player;
+  }
+
+  nickname(body, hash) {
+    const nickname = typeof body.nickname === 'string' ? body.nickname.trim() : '';
+    need(nickname.length >= 1 && nickname.length <= 24, 'invalid_nickname');
+    need(!this.game.players.some(player => player.hash !== hash
+      && player.nickname.toLowerCase() === nickname.toLowerCase()), 'nickname_already_used');
+    return nickname;
+  }
+
+  async join(hash, body) {
+    const game = this.game;
+    let me = game.players.find(player => player.hash === hash);
+    need(me?.status !== 'kicked', 'player_kicked');
+    const resuming = game.status === 'playing' && me && this.isActive(me);
+    if (!resuming) {
+      need(game.status === 'waiting', 'game_already_started');
+      need(game.players.filter(player => this.isActive(player) && player !== me).length < MAX_PLAYERS, 'game_full');
+      if (me) {
+        // He chooses his photos again.
+        me.nickname = this.nickname(body, hash);
+        me.status = 'connected';
+        this.forgetPhotos(me);
+      } else {
+        me = this.addPlayer(hash, body);
+      }
+    }
+    if (isText(body.public_key, 300) && body.public_key !== me.publicKey) {
+      me.publicKey = body.public_key;
+      me.hasKey = false;
+      me.gameKey = null;
+    }
+    me.awaySince = Date.now();
+    await this.changed();
+    return json({ player: me.id, status: game.status, mode: 'photos', media_count: game.media_count });
+  }
+
+  // ---- Encrypted photos
+
+  saveBlob(id, me, body) {
+    need(this.game.status === 'waiting', 'game_already_started');
+    need(body.byteLength > 0 && body.byteLength <= MAX_BLOB_BYTES, 'photo_too_large');
+    const known = this.sql.exec('select player, size from blobs where id = ?', id).toArray()[0];
+    if (known) return known.player === me.id && known.size === body.byteLength ? json({ ok: true }) : fail(409, 'already_exists');
+    const usage = this.sql.exec(
+      'select coalesce(sum(size), 0) as bytes, coalesce(sum(player = ?), 0) as mine from blobs', me.id).one();
+    // Each photo has a light twin, and may be sent again after a failure; plus the avatar.
+    need(usage.mine < this.game.media_count * 4 + 2, 'too_many_photos');
+    need(usage.bytes + body.byteLength <= MAX_GAME_BYTES, 'game_storage_full');
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec('insert into blobs values (?, ?, ?)', id, me.id, body.byteLength);
+      for (let start = 0, position = 0; start < body.byteLength; start += CHUNK_BYTES, position++) {
+        this.sql.exec('insert into chunks values (?, ?, ?)', id, position, body.slice(start, start + CHUNK_BYTES));
+      }
+    });
+    return json({ ok: true }, 201);
+  }
+
+  /** Avatars at any time; a photo only during its own round. */
+  readBlob(id) {
+    const avatar = this.game.players.some(player => this.isActive(player) && player.avatar === 'image:' + id);
+    const media = this.game.round && this.game.media.find(item => item.id === this.game.round.media);
+    if (!avatar && media?.id !== id && media?.light !== id) return fail(403, 'not_its_round');
+    const blob = this.sql.exec('select size from blobs where id = ?', id).toArray()[0];
+    if (!blob) return fail(404, 'not_found');
+    const body = new Uint8Array(blob.size);
+    let offset = 0;
+    for (const row of this.sql.exec('select data from chunks where blob = ? order by position', id)) {
+      body.set(new Uint8Array(row.data), offset);
+      offset += row.data.byteLength;
+    }
+    return new Response(body, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' } });
+  }
+
+  forgetPhotos(player) {
+    this.game.media = this.game.media.filter(media => media.owner !== player.id);
+    this.sql.exec('delete from chunks where blob in (select id from blobs where player = ?)', player.id);
+    this.sql.exec('delete from blobs where player = ?', player.id);
+  }
+
+  // ---- Permanent connection
+
+  async connect(request, me) {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return fail(426, 'websocket_required');
+    for (const old of this.ctx.getWebSockets(me.id)) old.close(4000, 'replaced');
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server, [me.id]);
+    server.serializeAttachment({ player: me.id, since: Date.now() });
+    me.awaySince = null;
+    await this.changed();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(socket, message) {
+    this.messages++;
+    let call;
+    try {
+      need(typeof message === 'string' && message.length < 5000, 'invalid_message');
+      call = JSON.parse(message);
+      const me = this.game?.players.find(player => player.id === socket.deserializeAttachment().player);
+      need(me && this.isActive(me), 'player_not_found');
+      need(Object.hasOwn(ACTIONS, call.do), 'unknown_action');
+      await ACTIONS[call.do](this, me, call);
+      socket.send(JSON.stringify({ n: call.n, ok: true }));
+    } catch (error) {
+      socket.send(JSON.stringify({ n: call?.n, error: error.message }));
+      return;
+    }
+    await this.changed();
+  }
+
+  async webSocketClose(socket) {
+    // Completes the closing handshake, otherwise the phone waits for it.
+    try { socket.close(); } catch (error) { /* already closed */ }
+    await this.disconnected(socket);
+  }
+
+  async webSocketError(socket) {
+    await this.disconnected(socket);
+  }
+
+  async disconnected(socket) {
+    const me = this.game?.players.find(player => player.id === socket.deserializeAttachment()?.player);
+    if (!me || me.awaySince || this.sockets(me).some(other => other !== socket)) return;
+    me.awaySince = Date.now();
+    await this.changed();
+  }
+
+  sockets(player) {
+    return this.ctx.getWebSockets(player.id).filter(socket => socket.readyState === WebSocket.OPEN);
+  }
+
+  // ---- Rules
+
+  isActive(player) {
+    return player.status !== 'left' && player.status !== 'kicked';
+  }
+
+  active() {
+    return this.game.players.filter(player => this.isActive(player));
+  }
+
+  isPresent(player, grace = AWAY_IN_GAME) {
+    return !player.awaySince || Date.now() - player.awaySince < grace;
+  }
+
+  startRound() {
+    const game = this.game;
+    const owners = new Set(this.active().map(player => player.id));
+    const left = game.media.filter(media => !media.used && owners.has(media.owner));
+    if (!left.length) {
+      this.finish();
+      return;
+    }
+    const media = left[crypto.getRandomValues(new Uint32Array(1))[0] % left.length];
+    media.used = true;
+    game.status = 'playing';
+    game.round = {
+      id: crypto.randomUUID(), number: (game.round?.number ?? 0) + 1, media: media.id,
+      startedAt: Date.now(), deadline: Date.now() + game.response_seconds * SECOND,
+      revealedAt: null, answers: {}, confirmed: [],
+    };
+  }
+
+  finish() {
+    this.game.status = 'finished';
+    this.game.round = null;
+    this.game.media = [];
+    this.game.closeAt = Date.now() + KEEP_RANKING;
+    this.sql.exec('delete from chunks');
+    this.sql.exec('delete from blobs');
+  }
+
+  nextRoundAt() {
+    return this.game.round.revealedAt + Math.max(3, this.game.next_delay_seconds) * SECOND;
+  }
+
+  replaceHost(grace) {
+    const game = this.game;
+    const host = game.players.find(player => player.id === game.host);
+    if (this.isActive(host) && this.isPresent(host, grace)) return;
+    const next = this.active().find(player => !player.awaySince) ?? (this.isActive(host) ? host : this.active()[0]);
+    game.host = next.id;
+  }
+
+  /** Same players, same rules, new photos. */
+  replay() {
+    const game = this.game;
+    for (const player of game.players) {
+      player.score = 0;
+      if (!this.isActive(player)) continue;
+      player.status = this.isPresent(player) ? 'connected' : 'left';
+      // The pictures were deleted with the photos: each phone sends its own again.
+      if (player.avatar.startsWith('image:')) player.avatar = 'monster:0';
+    }
+    game.status = 'waiting';
+    game.round = null;
+    game.media = [];
+    game.closeAt = null;
+  }
+
+  /** Order of the owner: the game stops and nothing is kept. */
+  async purge() {
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.send(JSON.stringify({ closed: 'closed_by_owner' }));
+        socket.close(4003, 'game_over');
+      } catch (error) { /* already closed */ }
+    }
+    this.game = null;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** Applies everything that is due. */
+  advance() {
+    const game = this.game;
+    const now = Date.now();
+    for (const player of this.active()) {
+      if (player.awaySince) continue;
+      for (const socket of this.sockets(player)) {
+        const last = this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0;
+        if (now - Math.max(last, socket.deserializeAttachment().since) > SILENT_SOCKET) socket.close(4002, 'silent');
+      }
+      if (!this.sockets(player).length) player.awaySince = now;
+    }
+    const connected = this.active().some(player => !player.awaySince);
+    game.emptySince = connected ? null : game.emptySince ?? now;
+    if (game.status === 'finished') {
+      // Someone must be able to launch another game.
+      if (this.active().length) this.replaceHost(AWAY_IN_GAME);
+      else game.closeAt = now;
+      return;
+    }
+    if (!this.active().length || (game.emptySince && now - game.emptySince >= ABANDONED)) {
+      this.finish();
+      game.closeAt = now;
+      return;
+    }
+    this.replaceHost(game.status === 'playing' ? AWAY_IN_GAME : AWAY_IN_LOBBY);
+    if (game.status !== 'playing') return;
+    const round = game.round;
+    const present = this.active().filter(player => this.isPresent(player));
+    if (!round.revealedAt) {
+      if (now >= round.deadline || (present.length && present.every(player => round.answers[player.id]))) {
+        round.revealedAt = now;
+        for (const player of game.players) player.score += round.answers[player.id]?.points ?? 0;
+      }
+    } else if (now >= this.nextRoundAt() && present.length && (game.progression === 'automatic'
+        || (game.progression === 'all_confirm' && present.every(player => round.confirmed.includes(player.id))))) {
+      this.startRound();
+    }
+  }
+
+  /** Date of the next thing to do without any player action. */
+  nextAlarm() {
+    const game = this.game;
+    const now = Date.now();
+    if (game.closeAt) {
+      const away = this.active().filter(player => player.awaySince).map(player => player.awaySince + AWAY_IN_GAME);
+      return Math.min(game.closeAt, ...away.filter(date => date > now));
+    }
+    const dates = [now + 3 * MINUTE];
+    if (game.emptySince) dates.push(game.emptySince + ABANDONED);
+    const grace = game.status === 'playing' ? AWAY_IN_GAME : AWAY_IN_LOBBY;
+    for (const player of this.active()) if (player.awaySince) dates.push(player.awaySince + grace);
+    if (game.round && !game.round.revealedAt) dates.push(game.round.deadline);
+    if (game.round?.revealedAt && game.progression !== 'host_controlled') dates.push(this.nextRoundAt());
+    return Math.min(...dates.filter(date => date > now));
+  }
+
+  persist() {
+    this.game.requests = this.requests;
+    this.game.messages = this.messages;
+    this.sql.exec('insert or replace into game values (1, ?)', JSON.stringify(this.game));
+  }
+
+  /** Saves, plans the next alarm, and tells every phone. */
+  async changed() {
+    this.advance();
+    this.persist();
+    await this.ctx.storage.setAlarm(Math.max(this.nextAlarm(), Date.now() + 50));
+    if (!this.game) return;
+    for (const player of this.active()) {
+      const sockets = this.sockets(player);
+      if (!sockets.length) continue;
+      const message = JSON.stringify({ state: this.view(player) });
+      for (const socket of sockets) socket.send(message);
+    }
+    await this.report();
+  }
+
+  async alarm() {
+    this.requests++;
+    if (!this.game) return;
+    if (this.game.closeAt && Date.now() >= this.game.closeAt) {
+      for (const socket of this.ctx.getWebSockets()) socket.close(4003, 'game_over');
+      await this.report();
+      this.game = null;
+      await this.ctx.storage.deleteAll();
+      return;
+    }
+    await this.changed();
+  }
+
+  /** Only what this player may know: neither the owner nor the key of the next photos. */
+  view(me) {
+    const game = this.game;
+    const round = game.round;
+    const media = round && game.media.find(item => item.id === round.media);
+    const owners = new Set(this.active().map(player => player.id));
+    const view = {
+      status: game.status, mode: 'photos', progression: game.progression, media_count: game.media_count,
+      response_seconds: game.response_seconds, screenshots_allowed: game.screenshots_allowed,
+      me: me.id, is_host: game.host === me.id, has_key: me.hasKey, game_key: me.gameKey,
+      needs_key: me.hasKey ? this.active().filter(player => !player.hasKey)
+        .map(player => ({ id: player.id, public_key: player.publicKey })) : [],
+      players: this.active().map(player => ({
+        id: player.id, nickname: player.nickname, avatar: player.avatar, status: player.status,
+        is_host: game.host === player.id, score: player.score,
+      })),
+    };
+    if (round) {
+      const revealed = round.revealedAt !== null;
+      view.round = {
+        id: round.id, number: round.number, kind: 'photo', path: round.media, light: media.light, key: media.key,
+        total: game.media.filter(item => item.used || owners.has(item.owner)).length,
+        remaining_ms: Math.max(0, round.deadline - Date.now()), revealed,
+        answered: Boolean(round.answers[me.id]), confirmed: round.confirmed.includes(me.id),
+        owner_id: revealed ? media.owner : null,
+        my_points: revealed ? round.answers[me.id]?.points ?? 0 : null,
+      };
+    }
+    return view;
+  }
+
+  /** Numbers only: never a nickname or a photo. */
+  async report() {
+    const game = this.game;
+    const players = this.active().filter(player => !player.awaySince).length;
+    const ready = game.status === 'waiting' ? this.active().filter(player => player.status === 'ready').length : 0;
+    const key = `${players} ${game.status} ${ready}`;
+    if (key === game.reported && this.requests < 25 && Date.now() - game.reportedAt < 60 * MINUTE) return;
+    const { requests, messages } = this;
+    const bytes = this.sql.exec('select coalesce(sum(size), 0) as bytes from blobs').one().bytes;
+    try {
+      await this.env.STATS.get(this.env.STATS.idFromName('stats')).report(this.ctx.id.toString(), players,
+        game.status, bytes, requests + Math.ceil(messages / 20) + 1, players ? null : game.emptySince ?? Date.now());
+    } catch (error) {
+      // Never disturbs a game: sent again with the next change.
+      return;
+    }
+    // Other calls may have arrived in the meantime.
+    this.requests -= requests;
+    this.messages -= messages;
+    game.reported = key;
+    game.reportedAt = Date.now();
+    if (this.game === game) this.persist();
+  }
+}
+
+const ACTIONS = {
+  set_avatar(room, me, { avatar }) {
+    need(isText(avatar, 60) && (/^monster:\d{1,2}$/.test(avatar)
+      || (avatar.startsWith('image:') && UUID.test(avatar.slice(6)))), 'invalid_avatar');
+    me.avatar = avatar;
+  },
+  share_key(room, me, { player, data }) {
+    const target = room.game.players.find(other => other.id === player);
+    need(me.hasKey && target && isText(data, 300), 'invalid_key');
+    if (target.hasKey) return;
+    target.gameKey = { from: me.publicKey, data };
+    target.hasKey = true;
+  },
+  register_media(room, me, { id, key, light = null }) {
+    const game = room.game;
+    if (game.media.some(media => media.id === id && media.owner === me.id)) return;
+    need(game.status === 'waiting', 'game_already_started');
+    need(UUID.test(id) && isText(key, 300) && (light === null || UUID.test(light)), 'invalid_photo');
+    need(game.media.filter(media => media.owner === me.id).length < game.media_count, 'too_many_photos');
+    for (const blob of light ? [id, light] : [id]) {
+      need(room.sql.exec('select 1 from blobs where id = ? and player = ?', blob, me.id).toArray().length, 'photo_not_found');
+    }
+    game.media.push({ id, light, owner: me.id, key, used: false });
+  },
+  ready(room, me) {
+    need(room.game.status === 'waiting', 'game_already_started');
+    need(room.game.media.filter(media => media.owner === me.id).length === room.game.media_count, 'media_not_ready');
+    me.status = 'ready';
+  },
+  start(room, me) {
+    need(room.game.host === me.id, 'host_required');
+    need(room.game.status === 'waiting', 'game_already_started');
+    need(room.active().length >= 2, 'two_players_required');
+    need(room.active().every(player => player.status === 'ready'), 'players_not_ready');
+    room.startRound();
+  },
+  answer(room, me, { round: id, player }) {
+    const round = room.game.round;
+    need(round && round.id === id && !round.revealedAt, 'round_not_active');
+    need(Date.now() < round.deadline, 'answer_deadline_passed');
+    need(room.active().some(other => other.id === player), 'invalid_guess_player');
+    if (round.answers[me.id]) return;
+    const spent = (Date.now() - round.startedAt) / (round.deadline - round.startedAt);
+    const right = room.game.media.find(media => media.id === round.media).owner === player;
+    round.answers[me.id] = { player, points: right ? Math.max(1, Math.round((1 - spent) * 100)) : 0 };
+  },
+  confirm(room, me, { round: id }) {
+    const round = room.game.round;
+    if (round?.id === id && round.revealedAt && !round.confirmed.includes(me.id)) round.confirmed.push(me.id);
+  },
+  next(room, me) {
+    need(room.game.host === me.id, 'host_required');
+    if (room.game.round?.revealedAt) room.startRound();
+  },
+  async replay(room, me) {
+    need(room.game.host === me.id, 'host_required');
+    if (room.game.status === 'waiting') return;
+    need(room.game.status === 'finished', 'game_already_started');
+    const refusal = await room.env.STATS.get(room.env.STATS.idFromName('stats')).admit(null);
+    need(!refusal, refusal);
+    // Other calls may have been handled in the meantime.
+    if (room.game?.status === 'finished') room.replay();
+  },
+  kick(room, me, { player }) {
+    need(room.game.host === me.id, 'host_required');
+    const target = room.active().find(other => other.id === player);
+    need(target && target !== me, 'invalid_player');
+    target.status = 'kicked';
+    if (room.game.status === 'waiting') room.forgetPhotos(target);
+    for (const socket of room.sockets(target)) {
+      // Told explicitly: the closing itself may take a while to reach the phone.
+      socket.send(JSON.stringify({ closed: 'player_kicked' }));
+      socket.close(4001, 'player_kicked');
+    }
+  },
+  leave(room, me) {
+    me.status = 'left';
+    if (room.game.status === 'waiting') room.forgetPhotos(me);
+  },
+};
+
+/** Live numbers and daily quota. */
+export class Stats extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      create table if not exists rooms (id text primary key, players integer not null, status text not null, bytes integer not null, at integer not null);
+      create table if not exists days (day text primary key, requests integer not null default 0, games integer not null default 0, peak integer not null default 0);
+      create table if not exists flags (name text primary key, value integer not null);
+    `);
+    if (!this.sql.exec("select 1 from pragma_table_info('rooms') where name = 'empty_since'").toArray().length) {
+      this.sql.exec('alter table rooms add column empty_since integer');
+    }
+    this.addresses = new Map();
+    this.hour = 0;
+  }
+
+  today() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  count(requests, games = 0, peak = 0) {
+    this.sql.exec(`insert into days values (?, ?, ?, ?) on conflict (day) do update set
+      requests = requests + excluded.requests, games = games + excluded.games, peak = max(peak, excluded.peak)`,
+      this.today(), requests, games, peak);
+  }
+
+  /** A game without any connected player is neither playing nor waiting: it is about to be deleted. */
+  live() {
+    return this.sql.exec(`select coalesce(sum(players), 0) as players,
+      coalesce(sum(players > 0 and status = 'playing'), 0) as playing,
+      coalesce(sum(players > 0 and status = 'waiting'), 0) as waiting,
+      coalesce(sum(players = 0), 0) as empty,
+      coalesce(sum(case when players = 0 then bytes end), 0) as empty_bytes,
+      max(case when players = 0 then coalesce(empty_since, at) + ${ABANDONED} end) as empty_until,
+      coalesce(sum(bytes), 0) as bytes from rooms where at > ?`, Date.now() - 3 * 60 * MINUTE).one();
+  }
+
+  /** Reason to refuse a new game, or null. */
+  admit(address) {
+    const hour = Math.floor(Date.now() / (60 * MINUTE));
+    if (hour !== this.hour) this.addresses.clear();
+    this.hour = hour;
+    // No address for a new game with the same players.
+    const games = address ? (this.addresses.get(address) ?? 0) + 1 : 0;
+    if (address) this.addresses.set(address, games);
+    if (games > GAMES_PER_HOUR_AND_ADDRESS) return 'too_many_games';
+    if (this.paused()) return 'games_paused';
+    const requests = this.sql.exec('select requests from days where day = ?', this.today()).toArray()[0]?.requests ?? 0;
+    if (requests >= DAILY_REQUESTS * STOP_AT || this.live().bytes >= STORAGE_BYTES * STOP_AT) return 'server_full';
+    this.count(1);
+    return null;
+  }
+
+  report(room, players, status, bytes, requests, emptySince) {
+    const known = this.sql.exec('select 1 from rooms where id = ?', room).toArray().length;
+    if (status === 'finished') this.sql.exec('delete from rooms where id = ?', room);
+    else this.sql.exec('insert or replace into rooms (id, players, status, bytes, at, empty_since) values (?, ?, ?, ?, ?, ?)',
+      room, players, status, bytes, Date.now(), emptySince);
+    this.count(requests, known || status === 'finished' ? 0 : 1, this.live().players);
+  }
+
+  paused() {
+    return this.sql.exec("select value from flags where name = 'paused'").toArray()[0]?.value === 1;
+  }
+
+  setPaused(paused) {
+    this.sql.exec("insert or replace into flags values ('paused', ?)", paused ? 1 : 0);
+  }
+
+  /** Stops every known game and deletes its photos. */
+  async purge() {
+    const ids = this.sql.exec('select id from rooms').toArray().map(row => row.id);
+    let games = 0;
+    let errors = 0;
+    for (let i = 0; i < ids.length; i += 20) {
+      await Promise.all(ids.slice(i, i + 20).map(async id => {
+        try {
+          await this.env.ROOMS.get(this.env.ROOMS.idFromString(id)).purge();
+          this.sql.exec('delete from rooms where id = ?', id);
+          games++;
+        } catch (error) {
+          errors++;
+        }
+      }));
+    }
+    this.count(ids.length);
+    return { games, errors };
+  }
+
+  summary() {
+    this.sql.exec('delete from rooms where at < ?', Date.now() - 3 * 60 * MINUTE);
+    this.count(2);
+    return {
+      ...this.live(), paused: this.paused(), requests_limit: DAILY_REQUESTS, bytes_limit: STORAGE_BYTES,
+      days: this.sql.exec('select day, requests, games, peak from days order by day desc limit 7').toArray(),
+    };
+  }
+}

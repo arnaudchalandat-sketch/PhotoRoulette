@@ -1,0 +1,23 @@
+# Signing keys and secrets: never published
+signature/
+*.keystore
+*.jks
+*.key
+.dev.vars*
+.env*
+
+# Builds (the personal APK contains the owner key)
+dist/
+build-windows/
+*.apk
+
+# Local tools and dependencies
+tools/jdk17*
+tools/jadx*
+node_modules/
+.wrangler/
+
+# Local copies and test screenshots
+backup-avant-*/
+captures/
+recovered/

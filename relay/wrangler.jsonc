@@ -1,0 +1,20 @@
+{
+  "name": "photoroulette",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Logs would keep addresses and times: nothing is recorded.
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" },
+      { "name": "STATS", "class_name": "Stats" }
+    ]
+  },
+  // Announced to the older apps. Same numbers as in build-windows.ps1; DOWNLOAD_URL adds a download button.
+  "vars": { "LATEST_CODE": 7, "LATEST_NAME": "0.4.0", "DOWNLOAD_URL": "https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk" },
+  // The free plan only accepts SQLite-backed objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room", "Stats"] }]
+  // OWNER_HASH (SHA-256 of signature/owner.key) is a secret: wrangler secret put OWNER_HASH.
+}

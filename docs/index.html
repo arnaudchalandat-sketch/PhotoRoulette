@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Photo Roulette : une photo sort, qui va avoir honte ?</title>
+    <meta
+      name="description"
+      content="Le jeu Android entre potes : chacun met ses photos en jeu, une sort au hasard, et il faut deviner à qui elle est. Gratuit, sans pub et sans compte."
+    />
+    <meta name="theme-color" content="#ffd02e" />
+    <link rel="canonical" href="https://arnaudchalandat-sketch.github.io/PhotoRoulette/" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/lilita_one.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="fr_FR" />
+    <meta property="og:title" content="Photo Roulette" />
+    <meta property="og:description" content="Une photo sort. Qui va avoir honte ? Le jeu Android entre potes." />
+    <meta property="og:url" content="https://arnaudchalandat-sketch.github.io/PhotoRoulette/" />
+    <meta property="og:image" content="https://arnaudchalandat-sketch.github.io/PhotoRoulette/partage.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Le logo Photo Roulette à côté d’une roulette pleine de monstres" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <a class="button small skip" href="#contenu">Aller au contenu</a>
+
+    <header class="top">
+      <div class="wrap">
+        <a class="brand display" href="#contenu"
+          ><img src="favicon.svg" alt="" width="40" height="40" />Photo Roulette</a
+        >
+        <nav aria-label="Sections">
+          <a class="needs-js" href="#essayer">Essayer</a>
+          <a href="#jouer">Comment jouer</a>
+          <a href="#vie-privee">Vie privée</a>
+          <a href="#installer">Installer</a>
+        </nav>
+        <a
+          class="button small"
+          href="https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk"
+          >Télécharger</a
+        >
+      </div>
+    </header>
+
+    <main id="contenu">
+      <section class="burst yellow hero">
+        <div class="wrap">
+          <div>
+            <h1 aria-label="Photo Roulette">
+              <svg class="logo" viewBox="0 0 470 210" aria-hidden="true">
+                <g transform="rotate(-4 235 105)">
+                  <g font-size="80">
+                    <text class="edge" x="235" y="87">PHOTO</text>
+                    <text class="edge" x="235" y="80">PHOTO</text>
+                    <text x="235" y="80" fill="#fff">PHOTO</text>
+                  </g>
+                  <g font-size="100">
+                    <text class="edge" x="235" y="173">ROULETTE</text>
+                    <text class="edge" x="235" y="166">ROULETTE</text>
+                    <text x="235" y="166" fill="#ff76b1">ROULETTE</text>
+                  </g>
+                </g>
+              </svg>
+            </h1>
+            <p class="tagline">Une photo sort. Qui va avoir honte&nbsp;?</p>
+            <div class="actions">
+              <a
+                class="button rose"
+                href="https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="3"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v12M6 10l6 6 6-6M4 21h16" />
+                </svg>
+                Télécharger l’APK
+              </a>
+              <a class="button paper needs-js" href="#essayer">Essayer ici</a>
+            </div>
+            <p class="facts">Android 8 ou plus, 0,2&nbsp;Mo. Gratuit, sans pub, sans compte.</p>
+          </div>
+          <button class="wheel needs-js" id="wheel" type="button" aria-label="Faire tourner la roulette">
+            <canvas></canvas>
+          </button>
+        </div>
+      </section>
+
+      <section class="burst pink needs-js" id="essayer">
+        <div class="wrap">
+          <h2>C’est à qui, ça&nbsp;?</h2>
+          <div class="game">
+            <div class="polaroid" id="photo" data-picture="cat"></div>
+            <div>
+              <div class="timer display" id="timer"><i></i><span>12 s</span></div>
+              <div class="tiles" id="tiles"></div>
+              <div class="verdict">
+                <p class="display" id="says" role="status">Quatre photos, quatre suspects, 12&nbsp;secondes.</p>
+                <button class="button" id="next" type="button">C’est parti&nbsp;!</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="burst green" id="jouer">
+        <div class="wrap">
+          <h2>Quatre étapes, zéro dignité</h2>
+          <ol class="steps">
+            <li class="card">
+              <div class="scene letters display" aria-hidden="true">
+                <span>K</span><span>7</span><span>M</span><span>2</span><span>Q</span><span>P</span>
+              </div>
+              <h3>1. Le chef donne le code</h3>
+              <p>
+                Il crée la partie, choisit les règles et envoie six caractères aux potes. De 2 à 10 joueurs, chacun sur
+                son téléphone.
+              </p>
+            </li>
+            <li class="card">
+              <div class="scene" aria-hidden="true">
+                <div class="polaroid" data-picture="pasta"></div>
+                <div class="polaroid" data-picture="cat"></div>
+                <div class="polaroid" data-picture="beach"></div>
+              </div>
+              <h3>2. Chacun balance ses dossiers</h3>
+              <p>
+                Tirage au hasard dans ta galerie, ou photos choisies par toi. Tu vois tout avant l’envoi et tu peux
+                relancer le hasard.
+              </p>
+            </li>
+            <li class="card">
+              <div class="scene crowd" aria-hidden="true">
+                <canvas data-monster="4"></canvas><canvas data-monster="13"></canvas><canvas data-monster="6"></canvas
+                ><canvas data-monster="11"></canvas>
+              </div>
+              <h3>3. Une photo sort, tout le monde accuse</h3>
+              <p>Trouve à qui elle est. Plus tu réponds vite, plus tu marques, jusqu’à 100&nbsp;points par manche.</p>
+            </li>
+            <li class="card">
+              <div class="scene podium display" aria-hidden="true">
+                <div class="second"><canvas data-monster="13"></canvas><span>2</span></div>
+                <div class="first"><canvas data-monster="4"></canvas><span>1</span></div>
+                <div class="third"><canvas data-monster="6"></canvas><span>3</span></div>
+              </div>
+              <h3>4. Le meilleur score vous grille tous</h3>
+              <p>
+                Classement final, confettis, et un bouton Rejouer pour la revanche avec les mêmes joueurs et de
+                nouvelles photos.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="burst blue">
+        <div class="wrap split">
+          <div>
+            <h2>À toi de fixer les règles</h2>
+            <p>
+              Une petite manche entre deux métros ou une longue soirée d’accusations&nbsp;: le chef règle tout à la
+              création de la partie.
+            </p>
+            <p>Ton réseau a coupé&nbsp;? Reviens dans la partie en cours, l’appli te garde ta place.</p>
+          </div>
+          <dl class="card rules">
+            <div>
+              <dt>Joueurs</dt>
+              <dd class="display">2 à 10</dd>
+            </div>
+            <div>
+              <dt>Photos par joueur</dt>
+              <dd class="display">3 à 20</dd>
+            </div>
+            <div>
+              <dt>Temps pour répondre</dt>
+              <dd class="display">10 à 60 s</dd>
+            </div>
+            <div>
+              <dt>Manche suivante</dt>
+              <dd class="display">Auto, chef ou tous</dd>
+            </div>
+            <div>
+              <dt>Captures d’écran</dt>
+              <dd class="display">Bloquées par défaut</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="burst lilac" id="vie-privee">
+        <div class="wrap">
+          <h2>Tes dossiers restent entre vous</h2>
+          <div class="privacy">
+            <div class="card">
+              <h3>Chiffrées avant l’envoi</h3>
+              <p>
+                Tes photos sont chiffrées sur ton téléphone. Le serveur les transporte, sans recevoir la clé qui les
+                ouvre.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Effacées après</h3>
+              <p>Elles sont supprimées du serveur à la fin de la partie, ou après 5&nbsp;minutes sans joueur.</p>
+            </div>
+            <div class="card">
+              <h3>Nettoyées</h3>
+              <p>La position GPS, la date et le modèle du téléphone sont retirés avant l’envoi.</p>
+            </div>
+            <div class="card wide">
+              <h3>Ce que le serveur voit</h3>
+              <p>
+                Les pseudos, les scores et les horaires pendant la partie, puis il les efface. Une empreinte de ton
+         adresse IP reste en mémoire pour limiter les abus. Il garde ensuite seulement des totaux anonymes, comme le
+         nombre de parties par jour.
+              </p>
+            </div>
+            <div class="card wide dark">
+              <h3>Ce que personne ne peut empêcher</h3>
+              <p>
+                Un joueur peut toujours photographier son écran avec un autre appareil. Joue avec des gens de confiance
+                et vérifie tes photos avant de valider.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="burst yellow" id="installer">
+        <div class="wrap">
+          <h2>Alors, t’assumes&nbsp;?</h2>
+          <div class="install">
+            <div>
+              <ol>
+                <li>
+                  <span class="display" aria-hidden="true">1</span>
+                  <div>
+                    <h3>Télécharge le fichier</h3>
+                    <p>Depuis ton téléphone Android, avec le bouton juste en dessous.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="display" aria-hidden="true">2</span>
+                  <div>
+                    <h3>Autorise ton navigateur</h3>
+                    <p>
+                      L’appli n’est pas sur un magasin d’applications. Android te demande donc d’autoriser
+                      l’installation depuis cette source, et peut afficher un avertissement.
+                    </p>
+                  </div>
+                </li>
+                <li>
+                  <span class="display" aria-hidden="true">3</span>
+                  <div>
+                    <h3>Installe, puis retire l’autorisation</h3>
+                    <p>
+                      Elle ne sert plus une fois le jeu installé. Pour une mise à jour, installe la nouvelle version
+                      par-dessus.
+                    </p>
+                  </div>
+                </li>
+              </ol>
+              <a
+                class="button rose"
+                href="https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="3"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v12M6 10l6 6 6-6M4 21h16" />
+                </svg>
+                Télécharger la 0.4.0
+              </a>
+              <p class="facts">Pas de version iPhone pour le moment.</p>
+              <details>
+                <summary>Vérifier le fichier téléchargé</summary>
+                <p>Empreinte SHA-256 de la version 0.4.0&nbsp;:</p>
+                <code id="hash">fc48ade1e527da9f6b490cbf52634247c85c34cd016e9ff5509cf57696146b8d</code>
+                <p><button class="button paper small needs-js" id="copy" type="button">Copier l’empreinte</button></p>
+              </details>
+            </div>
+            <div class="card qr">
+              <img src="qr.svg" alt="Code QR vers cette page" width="248" height="248" />
+              <p>Tu es sur un ordinateur&nbsp;? Scanne pour ouvrir cette page sur ton téléphone.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <p>Photo Roulette, fait pour les potes.</p>
+        <ul>
+          <li><a href="https://github.com/arnaudchalandat-sketch/PhotoRoulette">Code source</a></li>
+          <li><a href="https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases">Toutes les versions</a></li>
+          <li><a href="https://github.com/arnaudchalandat-sketch/PhotoRoulette/issues">Signaler un bug</a></li>
+          <li><a href="fonts/LilitaOne-OFL.txt">Licence Lilita One</a></li>
+          <li><a href="fonts/Fredoka-OFL.txt">Licence Fredoka</a></li>
+        </ul>
+      </div>
+    </footer>
+  </body>
+</html>
