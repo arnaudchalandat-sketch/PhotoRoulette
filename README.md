@@ -10,12 +10,18 @@ Android 8 ou plus. Gratuit, sans pub, sans compte et sans service Google.
 ## Le jeu
 
 - De 2 à 10 joueurs, chacun sur son téléphone, avec un code à 6 caractères, un lien ou un QR code
-- De 3 à 20 photos jouées par joueur, tirées en secret parmi une quinzaine de photos proposées ; les autres ne quittent pas le téléphone. Le chef peut désactiver cette surprise
-- Quatre ambiances prêtes (Classique, Rapide, Chaos, Simple) ou des règles sur mesure, modifiables dans le salon
-- Manches spéciales : photo floue, zoomée, en noir et blanc ou visible 2 secondes
+- De 3 à 20 photos jouées par joueur, tirées en secret parmi une quinzaine de photos proposées. Des autres, une seule est envoyée en secours, pour un départage. Le chef peut désactiver cette surprise, ou cacher combien de photos seront jouées
+- Cinq ambiances prêtes (Classique, Rapide, Chaos, Simple, Picante) ou des règles sur mesure, modifiables dans le salon
+- 24 manches spéciales, activables une par une :
+  - classiques : photo floue, photo zoomée, noir et blanc, 2 secondes
+  - vue brouillée : puzzle, tête en bas, trou de serrure, négatif, l'effeuillage
+  - sous pression : sprint, la bombe, sang-froid, premier servi, clin d'œil
+  - points de folie : quitte ou double, pickpocket, jackpot, Robin des Bois, seul contre tous
+  - coups bas : le piège, votes en direct, procès populaire, bouc émissaire, bal masqué
 - Bonus de rapidité, de série et de photo introuvable, dernière manche doublée, départage, titres de fin
 - Deux équipes, réactions, votes affichés, pause, rôle de chef à passer
-- Vidéos de 15 secondes au plus, si le chef les accepte (4K et HDR refusées)
+- Photos seules, vidéos seules ou les deux ; 15 secondes au plus par vidéo, sans 4K ni HDR, et 5 vidéos par joueur dans une partie de vidéos
+- Avant l'envoi : relancer une photo ou plusieurs, puis une dernière vérification
 - Mises à jour téléchargées et installées depuis l'appli, avec l'accord du joueur ; Android vérifie la signature
 - Groupes d'amis qui gardent le même salon, statistiques sur le téléphone
 - Retour dans la partie après une coupure, et bouton Rejouer à la fin
@@ -31,6 +37,7 @@ Les limites, pour être honnête :
 - Le serveur transmet les clés publiques et les joueurs ne les comparent pas entre eux. Un serveur modifié par un attaquant pourrait donc s'intercaler dans l'échange.
 - Pendant la partie, le serveur connaît les pseudos, les scores et les horaires. Une empreinte de l'adresse IP reste en mémoire pour limiter le nombre de parties créées par heure.
 - Si le chef autorise les captures d'écran, les joueurs ne sont prévenus d'une capture que sur Android 14 ou plus.
+- Un bug signalé depuis les réglages est envoyé avec la version de l'appli, celle d'Android et le modèle du téléphone, sans le pseudo. Les 50 derniers sont gardés.
 - En cas d'erreur du serveur, il garde le nom technique de l'erreur, sans contenu ni joueur.
 - Rien n'empêche un joueur de photographier son écran avec un autre appareil.
 - Ce code n'a pas été audité par un tiers.

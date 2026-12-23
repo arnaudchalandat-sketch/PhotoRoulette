@@ -87,6 +87,19 @@ public class MainActivity extends Activity {
     private int mediaCount = 3;
     private int poolCount;
     private boolean videosAllowed;
+    private boolean photosAllowed = true;
+    /** The player lacks videos and adds photos. */
+    private boolean completing;
+    private boolean hideCount;
+    /** Current screen, to keep its position. */
+    private ScrollView page;
+    /** Position of the settings to show after a restart of the screen, or -1. */
+    private static int settingsAt = -1;
+    /** Positions ticked in the selection, and their frames. */
+    private final java.util.TreeSet<Integer> marked = new java.util.TreeSet<>();
+    private final List<FrameLayout> slots = new ArrayList<>();
+    private TextView summaryView;
+    private Button rerollButton;
     private boolean pickAtRandom;
     private final ArrayList<MediaItem> selectedMedia = new ArrayList<>();
 
@@ -110,7 +123,11 @@ public class MainActivity extends Activity {
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         profile = new Profile(this);
         game = new OnlineGame(this);
-        if (News.pending(this)) News.show(this, false, () -> openInvitation(getIntent()));
+        if (settingsAt >= 0) {
+            new SettingsScreen(this).show();
+            scrollTo(settingsAt);
+            settingsAt = -1;
+        } else if (News.pending(this)) News.show(this, false, () -> openInvitation(getIntent()));
         else openInvitation(getIntent());
         checkUpdate();
     }
@@ -168,9 +185,29 @@ public class MainActivity extends Activity {
         else super.onBackPressed();
     }
 
-    /** New colours or language: everything is drawn again. */
+    /** New colours: everything is drawn again, and the settings come back where they were. */
     void restart() {
+        settingsAt = page == null ? 0 : page.getScrollY();
         recreate();
+    }
+
+    /** Draws a screen again without moving it. */
+    void keepPosition(Runnable show) {
+        int at = page == null ? 0 : page.getScrollY();
+        show.run();
+        scrollTo(at);
+    }
+
+    private void scrollTo(int at) {
+        ScrollView target = page;
+        // Once the content has its height.
+        target.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                target.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                target.scrollTo(0, at);
+            }
+        });
     }
 
     // ---- Building blocks shared by all screens
@@ -259,6 +296,7 @@ public class MainActivity extends Activity {
         closePhoto();
         int background = Ui.background(color);
         ScrollView scroll = new ScrollView(this);
+        page = scroll;
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
 
@@ -271,10 +309,10 @@ public class MainActivity extends Activity {
         View rays = new View(this);
         rays.setBackground(new Ui.Sunburst(background));
         rays.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        FrameLayout page = new FrameLayout(this);
-        page.addView(rays, new FrameLayout.LayoutParams(-1, -1));
-        page.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(page);
+        FrameLayout stack = new FrameLayout(this);
+        stack.addView(rays, new FrameLayout.LayoutParams(-1, -1));
+        stack.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(stack);
         Window window = getWindow();
         window.setStatusBarColor(background);
         window.setNavigationBarColor(background);
@@ -345,7 +383,8 @@ public class MainActivity extends Activity {
         frame.setOrientation(LinearLayout.VERTICAL);
         frame.setPadding(dp(12), dp(12), dp(12), dp(12));
         frame.setBackground(new Ui.Sticker(Color.WHITE, 10, 0));
-        VideoView video = new VideoView(this);
+               frame.setGravity(Gravity.CENTER_HORIZONTAL);
+ VideoView video = new VideoView(this);
         video.setVideoURI(item.uri);
         video.setOnPreparedListener(player -> {
             player.setLooping(true);
@@ -571,11 +610,18 @@ public class MainActivity extends Activity {
             newRules = form.read();
             mediaCount = newRules.optInt("media_count");
             poolCount = newRules.optInt("pool_count");
-            videosAllowed = newRules.optBoolean("videos");
+            readKinds(newRules);
             return true;
         });
         addBack(root, this::showHome);
         setScreen(root, Ui.BLUE);
+    }
+
+    private void readKinds(JSONObject rules) {
+        videosAllowed = rules.optBoolean("videos");
+        photosAllowed = rules.optBoolean("photos", true);
+        hideCount = rules.optBoolean("hide_count");
+        completing = false;
     }
 
     private interface Check {
@@ -680,10 +726,33 @@ public class MainActivity extends Activity {
         newRules = null;
         mediaCount = rules.optInt("media_count", 3);
         poolCount = rules.optInt("pool_count");
-        videosAllowed = rules.optBoolean("videos");
+        readKinds(rules);
         selectedMedia.clear();
         showMediaChoice();
     }
+
+    private boolean photosOk() {
+        return photosAllowed || completing;
+    }
+
+    /** "15 photos", "6 vidéos"… */
+    private String noun() {
+        return Rules.noun(photosOk(), videosAllowed);
+    }
+
+    /** What the player may know about the draw. */
+    private String mystery(boolean reserve) {
+        if (hideCount) {
+            return T.s("Un certain nombre seront choisies. Combien ? Mystère… ", "A certain number will be chosen. How many? Mystery… ")
+                    + (reserve ? T.s("Même toi, tu ne sauras pas lesquelles. ", "Even you won't know which ones. ") : "")
+                    + T.s("Le reste ne sera pas montré.", "The rest will not be shown.");
+        }
+        return reserve ? T.s("Seulement " + mediaCount + " seront jouées. Même toi, tu ne sauras pas lesquelles. Les autres ne servent qu'en secours, pour départager ou remplacer un fichier illisible.",
+                "Only " + mediaCount + " will be played. Even you won't know which. The others are only spares, for a tiebreak or to replace an unreadable file.")
+                : T.s("Le jeu en tirera " + mediaCount + " en secret, les autres restent sur ton téléphone. Tu pourras vérifier avant l'envoi.",
+                        "The game will secretly draw " + mediaCount + ", the others stay on your phone. You can check before sending.");
+    }
+
 
     private void showMediaChoice() {
         root = baseLayout();
@@ -691,13 +760,11 @@ public class MainActivity extends Activity {
         LinearLayout card = cardLayout();
         boolean surprise = poolCount > mediaCount;
         int shown = surprise ? poolCount : mediaCount;
-        card.addView(label(surprise ? T.s(shown + " photos à proposer", shown + " photos to offer") : shown + " photos", 28));
-        card.addView(label(surprise
-                ? T.s("Le jeu en tirera " + mediaCount + " en secret, les autres restent sur ton téléphone. Tu pourras vérifier avant l'envoi.",
-                        "The game will secretly draw " + mediaCount + ", the others stay on your phone. You can check before sending.")
+        card.addView(label(shown + " " + noun() + (surprise ? T.s(" à proposer", " to offer") : ""), 28));
+        card.addView(label(surprise ? mystery(false)
                 : T.s("C'est ce que tu mets en jeu. Tu pourras vérifier avant l'envoi.", "This is what you put at stake. You can check before sending."), 16));
-        if (videosAllowed) card.addView(label(T.s("Les vidéos comptent aussi : seules les 15 premières secondes sont envoyées.",
-                "Videos count too: only the first 15 seconds are sent."), 16));
+        if (videosAllowed) card.addView(label(T.s("Seules les 15 premières secondes de chaque vidéo sont envoyées.",
+                "Only the first 15 seconds of each video are sent."), 16));
         root.addView(card);
         addPickButtons(() -> true);
         Button leave = quietButton(T.s("Quitter la partie", "Leave the game"));
@@ -712,7 +779,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 33) {
             wanted.add("android.permission.READ_EXTERNAL_STORAGE");
         } else {
-            wanted.add("android.permission.READ_MEDIA_IMAGES");
+            if (photosOk()) wanted.add("android.permission.READ_MEDIA_IMAGES");
             if (videosAllowed) wanted.add("android.permission.READ_MEDIA_VIDEO");
         }
         requestPermissions(wanted.toArray(new String[0]), REQUEST_MEDIA_PERMISSION);
@@ -723,7 +790,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request != REQUEST_MEDIA_PERMISSION || results.length == 0) return;
         // Without the videos, the photos are enough to play.
-        if (results[0] != 0) toast(T.s("L'accès aux photos est nécessaire pour jouer.", "Access to your photos is needed to play."));
+        if (results[0] != 0) toast(T.s("L'accès à ta galerie est nécessaire pour jouer.", "Access to your gallery is needed to play."));
         else if (pickAtRandom) chooseRandomMedia();
         else launchPicker();
     }
@@ -731,8 +798,8 @@ public class MainActivity extends Activity {
     private void launchPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(videosAllowed ? "*/*" : "image/*");
-        if (videosAllowed) intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+        intent.setType(!videosAllowed ? "image/*" : photosOk() ? "*/*" : "video/*");
+        if (videosAllowed && photosOk()) intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(intent, PICK_MEDIA);
     }
@@ -758,19 +825,21 @@ public class MainActivity extends Activity {
         for (Uri uri : chosen) {
             String type = String.valueOf(getContentResolver().getType(uri)).toLowerCase(Locale.US);
             boolean video = type.startsWith("video/");
-            if (video ? videosAllowed && duration(uri) <= Videos.MAX_SOURCE_MS && Videos.usable(this, uri) : type.startsWith("image/")) {
+            if (video ? videosAllowed && duration(uri) <= Videos.MAX_SOURCE_MS && Videos.usable(this, uri) : photosOk() && type.startsWith("image/")) {
                 items.add(new MediaItem(uri, video));
             } else {
                 refused++;
             }
         }
-        String detail = refused == 0 ? "" : T.s(" " + refused + " fichier(s) refusé(s) : vidéo de plus d'une minute, en 4K ou en HDR.",
-                " " + refused + " file(s) refused: video longer than a minute, 4K or HDR.");
+        String detail = refused == 0 ? "" : T.s(" " + refused + " fichier(s) refusé(s) : vidéo de plus d'une minute, en 4K ou en HDR, ou fichier non accepté dans cette partie.",
+                " " + refused + " file(s) refused: video longer than a minute, 4K or HDR, or not allowed in this game.");
         if (poolCount > 0 ? items.size() <= mediaCount || items.size() > MAX_POOL : items.size() != mediaCount) {
-            toast((poolCount > 0
-                    ? T.s("Choisis entre " + (mediaCount + 1) + " et " + MAX_POOL + " photos, idéalement " + poolCount + ". Le jeu en tirera " + mediaCount + ".",
-                            "Choose between " + (mediaCount + 1) + " and " + MAX_POOL + " photos, ideally " + poolCount + ". The game will draw " + mediaCount + ".")
-                    : T.s("Il faut choisir exactement " + mediaCount + " photos.", "You must choose exactly " + mediaCount + " photos.")) + detail);
+            toast((poolCount > 0 && hideCount
+                    ? T.s("Choisis-en environ " + poolCount + ", et jamais plus de " + MAX_POOL + ".", "Choose about " + poolCount + ", and never more than " + MAX_POOL + ".")
+                    : poolCount > 0
+                    ? T.s("Choisis entre " + (mediaCount + 1) + " et " + MAX_POOL + " fichiers, idéalement " + poolCount + ". Le jeu en tirera " + mediaCount + ".",
+                            "Choose between " + (mediaCount + 1) + " and " + MAX_POOL + " files, ideally " + poolCount + ". The game will draw " + mediaCount + ".")
+                    : T.s("Il faut choisir exactement " + mediaCount + " " + noun() + ".", "You must choose exactly " + mediaCount + " " + noun() + ".")) + detail);
             return;
         }
         selectedMedia.clear();
@@ -830,25 +899,44 @@ public class MainActivity extends Activity {
     private void chooseRandomMedia() {
         int wanted = Math.max(mediaCount, poolCount);
         List<MediaItem> items = new ArrayList<>();
-        if (videosAllowed && !Settings.on(Settings.DATA_SAVER)) {
+        if (videosAllowed && (!photosOk() || completing || !Settings.on(Settings.DATA_SAVER))) {
+            int most = photosAllowed ? Math.max(1, wanted / 4) : wanted;
             for (MediaItem item : gallery(true)) {
-                if (items.size() >= Math.max(1, wanted / 4)) break;
+                if (items.size() >= most) break;
                 if (Videos.usable(this, item.uri)) items.add(item);
             }
         }
-        for (MediaItem item : gallery(false)) {
-            if (items.size() >= wanted) break;
-            items.add(item);
+        if (photosOk()) {
+            for (MediaItem item : gallery(false)) {
+                if (items.size() >= wanted) break;
+                items.add(item);
+            }
         }
         // A small gallery offers what it has.
         if (items.size() < mediaCount) {
-            toast(T.s("Pas assez de photos dans ta galerie.", "Not enough photos in your gallery."));
+            if (photosOk()) toast(T.s("Pas assez de photos dans ta galerie.", "Not enough photos in your gallery."));
+            else offerPhotos(items.size());
             return;
         }
         Collections.shuffle(items);
         selectedMedia.clear();
         selectedMedia.addAll(items);
         showMediaConfirmation();
+    }
+
+    /** A game of videos must not leave out the players who have none. */
+    private void offerPhotos(int found) {
+        new AlertDialog.Builder(this).setTitle(T.s("Tu manques de vidéos", "You are short of videos"))
+                .setMessage((found == 0 ? T.s("Aucune vidéo utilisable dans ta galerie", "No video can be used in your gallery")
+                        : found == 1 ? T.s("Une seule vidéo utilisable dans ta galerie", "Only one video can be used in your gallery")
+                        : T.s("Seulement " + found + " vidéos utilisables dans ta galerie", "Only " + found + " videos can be used in your gallery"))
+                        + T.s(" : une minute au plus, ni 4K ni HDR. Tu peux compléter avec des photos.",
+                                ": one minute at most, no 4K or HDR. You can add photos to make up for it."))
+                .setPositiveButton(T.s("Compléter avec des photos", "Add photos"), (dialog, which) -> {
+                    completing = true;
+                    pick(true);
+                })
+                .setNegativeButton(T.s("Annuler", "Cancel"), null).show();
     }
 
     private String selectionSummary() {
@@ -862,12 +950,15 @@ public class MainActivity extends Activity {
 
     private void showMediaConfirmation() {
         root = baseLayout();
+        marked.clear();
+        slots.clear();
         root.addView(label(T.s("Alors, t'assumes ?", "So, no regrets?"), 34));
-        boolean surprise = selectedMedia.size() > mediaCount;
-        root.addView(label(selectionSummary() + (surprise
-                ? T.s(" en réserve, seulement " + mediaCount + " seront jouées. Même toi, tu ne sauras pas lesquelles. Les autres ne servent qu'en secours, pour départager ou remplacer un fichier illisible.",
-                        " in reserve, only " + mediaCount + " will be played. Even you won't know which. The others are only spares, for a tiebreak or to replace an unreadable file.")
-                : T.s(". Touche pour voir en grand.", ". Tap to see it full screen.")), 17));
+        summaryView = label("", 17);
+        root.addView(summaryView);
+        LinearLayout help = cardLayout();
+        help.addView(label(T.s("Touche une image pour la voir en grand. 🎲 la remplace au hasard. Coche-en plusieurs pour les relancer ensemble.",
+                "Tap a picture to see it full screen. 🎲 swaps it at random. Tick several to shuffle them together."), 16));
+        root.addView(help);
         int columns = selectedMedia.size() > 4 ? 3 : 2;
         LinearLayout row = null;
         for (int i = 0; i < selectedMedia.size(); i++) {
@@ -876,50 +967,141 @@ public class MainActivity extends Activity {
                 row.setClipChildren(false);
                 root.addView(row);
             }
-            addPreview(row, selectedMedia.get(i), i, columns);
+            FrameLayout slot = new FrameLayout(this);
+            slot.setClipChildren(false);
+            slots.add(slot);
+            row.addView(slot, Ui.params(0, -2, 1, dp(5)));
+            fillSlot(i, columns, i * 45);
         }
         for (int i = selectedMedia.size(); i % columns != 0; i++) row.addView(new Space(this), Ui.params(0, 1, 1, dp(5)));
         root.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(10)));
+        rerollButton = new Ui.StickerButton(this, "", Ui.BLUE);
+        rerollButton.setOnClickListener(v -> reroll(new ArrayList<>(marked)));
+        root.addView(rerollButton);
         Button send = primaryButton(T.s("J'assume, on envoie !", "No regrets, send!"));
-        send.setOnClickListener(v -> sendMedia());
+        send.setOnClickListener(v -> confirmSending());
         root.addView(send);
-        Button again = button(T.s("Relancer le hasard", "Shuffle again"));
+        Button again = button(T.s("Tout relancer au hasard", "Shuffle everything"));
         again.setOnClickListener(v -> pick(true));
         root.addView(again);
         Button choose = button(T.s("Choisir moi-même", "Choose myself"));
         choose.setOnClickListener(v -> pick(false));
         root.addView(choose);
-        TextView warning = label(T.s("Une fois envoyées, plus moyen de les changer.", "Once sent, there is no way to change them."), 15);
-        warning.setGravity(Gravity.CENTER);
-        root.addView(warning);
         Button leave = quietButton(newRules == null ? T.s("Quitter la partie", "Leave the game") : T.s("Tout annuler", "Cancel everything"));
         leave.setOnClickListener(v -> {
             if (newRules == null) game.confirmLeave(); else showHome();
         });
         root.addView(leave);
+        refreshSelection();
         setScreen(root, Ui.PINK);
     }
 
-    private void addPreview(LinearLayout row, MediaItem item, int index, int columns) {
+    private void refreshSelection() {
+        boolean surprise = selectedMedia.size() > mediaCount;
+        summaryView.setText(selectionSummary() + (surprise ? T.s(" en réserve. ", " in reserve. ") + mystery(true)
+                : T.s(". Toutes seront jouées.", ". All of them will be played.")));
+        rerollButton.setVisibility(marked.isEmpty() ? View.GONE : View.VISIBLE);
+        rerollButton.setText(T.s("🎲 Relancer la sélection (", "🎲 Shuffle the selection (") + marked.size() + ")");
+    }
+
+    /** Last look: once the game has started, a photo can no longer be taken back. */
+    private void confirmSending() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), 0);
+        boolean surprise = selectedMedia.size() > mediaCount;
+        box.addView(label(selectionSummary() + (surprise ? T.s(" : n'importe laquelle peut sortir devant tout le monde.", ": any of them may come up in front of everyone.")
+                : T.s(" : elles vont toutes sortir devant tout le monde.", ": they will all come up in front of everyone."))
+                + T.s("\n\nUne fois envoyées, impossible d'en retirer une.", "\n\nOnce sent, none of them can be taken back."), 17));
+        android.widget.CheckBox checked = new android.widget.CheckBox(this);
+        checked.setText(T.s("J'ai tout regardé, rien de gênant", "I looked at everything, nothing embarrassing"));
+        Ui.styleBody(checked, 17);
+        checked.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.TEXT));
+        checked.setMinHeight(dp(56));
+        box.addView(checked);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(T.s("Dernière vérification", "Last check")).setView(box)
+                .setPositiveButton(T.s("Envoyer", "Send"), (d, which) -> sendMedia())
+                .setNegativeButton(T.s("Je revérifie", "Check again"), null).show();
+        Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        send.setEnabled(false);
+        send.setAlpha(0.4f);
+        checked.setOnCheckedChangeListener((view, on) -> {
+            send.setEnabled(on);
+            send.setAlpha(on ? 1 : 0.4f);
+        });
+    }
+
+    /** Other items of the same kind, never offered in this selection. */
+    private void reroll(List<Integer> positions) {
+        Set<Uri> used = new java.util.HashSet<>();
+        for (MediaItem item : selectedMedia) used.add(item.uri);
+        java.util.Map<Boolean, java.util.Iterator<MediaItem>> sources = new java.util.HashMap<>();
+        int missing = 0;
+        int columns = selectedMedia.size() > 4 ? 3 : 2;
+        int shown = 0;
+        for (int position : positions) {
+            boolean video = selectedMedia.get(position).video;
+            java.util.Iterator<MediaItem> source = sources.computeIfAbsent(video, kind -> gallery(kind).iterator());
+            MediaItem fresh = null;
+            while (fresh == null && source.hasNext()) {
+                MediaItem candidate = source.next();
+                if (used.add(candidate.uri) && (!video || Videos.usable(this, candidate.uri))) fresh = candidate;
+            }
+            marked.remove(position);
+            if (fresh == null) missing++;
+            else selectedMedia.set(position, fresh);
+            fillSlot(position, columns, fresh == null ? -1 : shown++ * 60);
+        }
+        if (missing > 0) toast(T.s("Plus rien d'autre à proposer dans ta galerie.", "Nothing else to offer in your gallery."));
+        refreshSelection();
+    }
+
+    /** delay: before the small bounce; negative for none. */
+    private void fillSlot(int index, int columns, int delay) {
+        MediaItem item = selectedMedia.get(index);
+        FrameLayout slot = slots.get(index);
+        slot.removeAllViews();
+        String name = (item.video ? T.s("Vidéo ", "Video ") : "Photo ") + (index + 1);
         int size = getResources().getDisplayMetrics().widthPixels / columns;
-        FrameLayout polaroid = new FrameLayout(this);
-        polaroid.setBackground(new Ui.Sticker(Color.WHITE, 6, 0));
-        polaroid.setPadding(dp(7), dp(7), dp(7), dp(24));
-        polaroid.setContentDescription((item.video ? T.s("Vidéo ", "Video ") : "Photo ") + (index + 1) + T.s(", voir en grand", ", see full screen"));
-        polaroid.setOnClickListener(v -> showMediaPreview(item));
+        LinearLayout polaroid = new LinearLayout(this);
+        polaroid.setOrientation(LinearLayout.VERTICAL);
+        polaroid.setPadding(dp(7), dp(7), dp(7), dp(3));
         polaroid.setRotation(new float[]{-2.5f, 1.8f, -1.2f, 2.6f}[index % 4]);
+        polaroid.setBackground(new Ui.Sticker(marked.contains(index) ? Ui.BLUE : Color.WHITE, 6, 0));
+        FrameLayout frame = new FrameLayout(this);
         ImageView image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         image.setBackgroundColor(Ui.INK);
-        polaroid.addView(image, new FrameLayout.LayoutParams(-1, size - dp(24)));
+        image.setContentDescription(name + T.s(", voir en grand", ", see full screen"));
+        image.setOnClickListener(v -> showMediaPreview(item));
+        frame.addView(image, new FrameLayout.LayoutParams(-1, -1));
         if (item.video) {
             TextView badge = Ui.title(this, T.s("Vidéo", "Video"), 14);
             Ui.sticker(badge, Ui.YELLOW, 10, 0);
             badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-            polaroid.addView(badge, new FrameLayout.LayoutParams(-2, -2));
+            frame.addView(badge, new FrameLayout.LayoutParams(-2, -2));
         }
-        row.addView(polaroid, Ui.params(0, -2, 1, dp(5)));
-        Ui.pop(polaroid, index * 45);
+        polaroid.addView(frame, new LinearLayout.LayoutParams(-1, size - dp(24)));
+
+        LinearLayout tools = new LinearLayout(this);
+        TextView dice = Ui.text(this, "🎲", 20);
+        dice.setGravity(Gravity.CENTER);
+        dice.setContentDescription(T.s("Remplacer ", "Swap ") + name);
+        dice.setOnClickListener(v -> reroll(Collections.singletonList(index)));
+        tools.addView(dice, new LinearLayout.LayoutParams(0, dp(46), 1));
+        android.widget.CheckBox mark = new android.widget.CheckBox(this);
+        mark.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.INK));
+        mark.setContentDescription(T.s("Sélectionner ", "Select ") + name);
+        mark.setChecked(marked.contains(index));
+        mark.setOnCheckedChangeListener((view, on) -> {
+            if (on) marked.add(index); else marked.remove(index);
+            polaroid.setBackground(new Ui.Sticker(on ? Ui.BLUE : Color.WHITE, 6, 0));
+            refreshSelection();
+        });
+        tools.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(46)));
+        polaroid.addView(tools);
+        slot.addView(polaroid, new FrameLayout.LayoutParams(-1, -2));
+        if (delay >= 0) Ui.pop(polaroid, delay);
         new Thread(() -> {
             try {
                 Bitmap bitmap = Build.VERSION.SDK_INT >= 29 ? getContentResolver().loadThumbnail(item.uri, new Size(size, size), null)

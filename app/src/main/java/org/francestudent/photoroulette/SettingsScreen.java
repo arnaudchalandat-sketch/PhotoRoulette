@@ -2,12 +2,17 @@ package org.francestudent.photoroulette;
 
 import android.app.AlertDialog;
 import android.content.res.ColorStateList;
+import android.os.Build;
+import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+
+import org.json.JSONObject;
 
 final class SettingsScreen {
     private final MainActivity activity;
@@ -51,7 +56,7 @@ final class SettingsScreen {
         language.setOnPick(position -> {
             Settings.set(Settings.LANGUAGE, position);
             T.init();
-            show();
+            activity.keepPosition(this::show);
         });
         look.addView(language);
         toggle(look, Settings.DARK, T.s("Thème sombre", "Dark theme"), null);
@@ -69,28 +74,33 @@ final class SettingsScreen {
         LinearLayout about = section(root, T.s("À propos", "About"));
         action(about, T.s("Quoi de neuf ?", "What's new?"), () -> News.show(activity, true, this::show));
         action(about, T.s("Chercher une mise à jour", "Check for updates"), activity::searchUpdate);
+        action(about, T.s("Signaler un bug", "Report a bug"), this::reportBug);
         action(about, T.s("Comment jouer", "How to play"), () -> message(T.s("Comment jouer", "How to play"),
                 T.s("1. Le chef crée une partie, choisit les règles et invite les autres avec un lien, un QR code ou un code.\n\n"
                         + "2. Chacun propose des photos de sa galerie. Le jeu en tire quelques-unes en secret, sauf si le chef a désactivé la surprise.\n\n"
                         + "3. Une photo s'affiche : devine à qui elle est. Plus tu réponds vite, plus tu marques.\n\n"
                         + "4. Bonus : +20 pour le plus rapide, jusqu'à +50 pour une série, +50 si personne ne devine ta photo.\n\n"
-                        + "5. La dernière manche compte double. En cas d'égalité, une photo de secours départage les premiers.",
+                        + "5. La dernière manche compte double. En cas d'égalité, une photo de secours départage les premiers.\n\n"
+                        + "6. Manches spéciales : leur règle s'affiche juste avant. Le détail des 24 est dans « Créer une partie ».",
                         "1. The host creates a game, picks the rules and invites the others with a link, a QR code or a code.\n\n"
                         + "2. Everyone offers photos from their gallery. The game secretly draws a few, unless the host turned the surprise off.\n\n"
                         + "3. A photo appears: guess whose it is. The faster you answer, the more you score.\n\n"
                         + "4. Bonuses: +20 for the fastest, up to +50 for a streak, +50 if nobody guesses your photo.\n\n"
-                        + "5. The last round counts double. In case of a tie, a spare photo separates the leaders.")));
+                        + "5. The last round counts double. In case of a tie, a spare photo separates the leaders.\n\n"
+                        + "6. Special rounds: their rule is shown just before. All 24 are explained in \"Create a game\".")));
         action(about, T.s("Vie privée", "Privacy"), () -> message(T.s("Vie privée", "Privacy"),
                 T.s("Les photos et vidéos jouées sont chiffrées sur ton téléphone avant l'envoi, avec une photo de secours pour départager. Le serveur les garde sans recevoir la clé : seuls les téléphones de ta partie l'ont.\n\n"
                         + "Elles sont supprimées du serveur à la fin de la partie, ou après 5 minutes sans joueur.\n\n"
                         + "La position GPS, la date et le modèle du téléphone sont retirés avant l'envoi.\n\n"
                         + "Le serveur voit les pseudos, les règles, les votes, les scores et les horaires pendant la partie, puis les efface. Il garde seulement des totaux anonymes et des messages de panne sans contenu.\n\n"
+                        + "Si tu signales un bug, ton message part avec la version de l'appli, celle d'Android et le modèle du téléphone, sans ton pseudo.\n\n"
                         + "Tes statistiques et tes groupes restent sur ce téléphone.\n\n"
                         + "Un joueur peut toujours photographier son écran avec un autre appareil.",
                         "The photos and videos played are encrypted on your phone before being sent, with one spare photo for a tiebreak. The server keeps them without receiving the key: only the phones in your game have it.\n\n"
                         + "They are deleted from the server at the end of the game, or after 5 minutes without any player.\n\n"
                         + "The GPS position, the date and the phone model are removed before sending.\n\n"
                         + "The server sees nicknames, rules, votes, scores and times during the game, then erases them. It only keeps anonymous totals and failure messages without any content.\n\n"
+                        + "If you report a bug, your message is sent with the version of the app, the one of Android and the phone model, without your nickname.\n\n"
                         + "Your statistics and your groups stay on this phone.\n\n"
                         + "A player can always photograph the screen with another device.")));
         action(about, T.s("Oublier les photos déjà jouées", "Forget the photos already played"), () -> {
@@ -139,7 +149,7 @@ final class SettingsScreen {
         box.setChecked(Settings.on(key));
         box.setOnCheckedChangeListener((view, checked) -> {
             Settings.set(key, checked);
-            if (Settings.BIG_TEXT.equals(key)) show();
+            if (Settings.BIG_TEXT.equals(key)) activity.keepPosition(this::show);
             if (Settings.DARK.equals(key)) activity.restart();
         });
         row.addView(box);
@@ -158,6 +168,53 @@ final class SettingsScreen {
 
     private void message(String title, String text) {
         new AlertDialog.Builder(activity).setTitle(title).setMessage(text).setPositiveButton(T.s("Compris", "Got it"), null).show();
+    }
+
+    /** Goes to the panel of the owner. Nothing is sent without this window. */
+    private void reportBug() {
+        String info = "v" + version() + ", Android " + Build.VERSION.RELEASE + ", " + Build.MANUFACTURER + " " + Build.MODEL;
+        String shortInfo = info.length() > 120 ? info.substring(0, 120) : info;
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(activity.dp(20), activity.dp(8), activity.dp(20), 0);
+        EditText text = activity.field(T.s("Que s'est-il passé ? À quel moment ?", "What happened? When?"));
+        text.setSingleLine(false);
+        text.setMinLines(4);
+        text.setMaxLines(8);
+        text.setTextSize(17);
+        text.setGravity(Gravity.TOP);
+        text.setFilters(new InputFilter[]{new InputFilter.LengthFilter(500)});
+        text.setPadding(activity.dp(16), activity.dp(14), activity.dp(16), activity.dp(14));
+        text.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        box.addView(text);
+        box.addView(activity.label(T.s("Envoyé avec : ", "Sent with: ") + shortInfo, 14));
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(T.s("Signaler un bug", "Report a bug")).setView(box)
+                .setPositiveButton(T.s("Envoyer", "Send"), null).setNegativeButton(T.s("Annuler", "Cancel"), null).show();
+        Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        // The window stays open until the message has really left.
+        send.setOnClickListener(v -> {
+            String message = text.getText().toString().trim();
+            if (message.isEmpty()) {
+                activity.toast(T.s("Raconte d'abord ce qui s'est passé.", "Tell what happened first."));
+                return;
+            }
+            send.setEnabled(false);
+            new Thread(() -> {
+                String problem = null;
+                try {
+                    GameServer.request("POST", "/bug", "none", new JSONObject().put("text", message).put("info", shortInfo));
+                } catch (Exception error) {
+                    problem = OnlineGame.translate(error);
+                }
+                String failure = problem;
+                activity.runOnUiThread(() -> {
+                    if (activity.isDestroyed()) return;
+                    send.setEnabled(true);
+                    activity.toast(failure == null ? T.s("Merci, c'est envoyé !", "Thanks, it's sent!") : T.s("Envoi impossible : ", "Could not send: ") + failure);
+                    if (failure == null) dialog.dismiss();
+                });
+            }).start();
+        });
     }
 
     private String version() {

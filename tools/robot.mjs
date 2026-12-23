@@ -86,7 +86,7 @@ socket.on('message', data => {
   const round = state.round;
   if (round && !round.revealed) {
     once('check ' + round.id, () => check(round));
-    once('answer ' + round.id, () => call('answer', { round: round.id, player: state.me }));
+    once('answer ' + round.id, () => call('answer', { round: round.id, player: state.players[Math.floor(Math.random() * state.players.length)].id }));
   }
   if (round?.revealed) once('confirm ' + round.id, () => call('confirm', { round: round.id }));
   if (state.status === 'finished' && status !== 'finished') {

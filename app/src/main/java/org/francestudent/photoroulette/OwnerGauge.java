@@ -143,8 +143,10 @@ final class OwnerGauge {
     private static void show(TextView pill, JSONObject numbers) {
         int worst = worst(numbers);
         boolean paused = numbers.optBoolean("paused");
+        JSONArray reports = numbers.optJSONArray("bugs");
+        int bugs = reports == null ? 0 : reports.length();
         pill.setText(paused ? "Nouvelles parties suspendues"
-                : numbers.optInt("players") + " en ligne · quota " + worst + " %");
+                : numbers.optInt("players") + " en ligne · quota " + worst + " %" + (bugs == 0 ? "" : bugs == 1 ? " · 1 bug" : " · " + bugs + " bugs"));
         Ui.sticker(pill, paused || worst >= 90 ? Ui.PINK : worst >= 70 ? Ui.ORANGE : Ui.GREEN, 14, 0);
     }
 
@@ -216,6 +218,24 @@ final class OwnerGauge {
             Button clear = activity.quietButton("Retirer le message");
             clear.setOnClickListener(v -> load(activity, pill, order("message", ""), true));
             message.addView(clear);
+        }
+
+        JSONArray bugs = numbers.optJSONArray("bugs");
+        SimpleDateFormat day = new SimpleDateFormat("d MMM HH:mm", Locale.FRANCE);
+        LinearLayout reports = card(activity, root, "Bugs signalés par les joueurs", bugs == null || bugs.length() == 0 ? "Aucun." : "");
+        for (int i = 0; bugs != null && i < bugs.length(); i++) {
+            JSONObject bug = bugs.optJSONObject(i);
+            TextView line = activity.label(bug.optString("message"), 17);
+            line.setTextIsSelectable(true);
+            reports.addView(line);
+            reports.addView(activity.label(day.format(new Date(bug.optLong("at"))) + ", " + bug.optString("info"), 14));
+        }
+        if (bugs != null && bugs.length() > 0) {
+            Button clearBugs = activity.quietButton("Effacer les signalements");
+            clearBugs.setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle("Effacer les signalements ?")
+                    .setPositiveButton("Effacer", (dialog, which) -> load(activity, pill, order("clear_bugs", true), true))
+                    .setNegativeButton("Annuler", null).show());
+            reports.addView(clearBugs);
         }
 
         JSONArray faults = numbers.optJSONArray("faults");

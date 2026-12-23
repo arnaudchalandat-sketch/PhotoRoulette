@@ -15,15 +15,31 @@ final class News {
     }
 
     private static int[] codes() {
-        return new int[]{12, 11, 9, 8};
+        return new int[]{13, 12, 11, 9, 8};
     }
 
     private static String name(int code) {
-        return code == 12 ? "0.7.1" : code == 11 ? "0.7.0" : code == 9 ? "0.6.0" : "0.5.0";
+        return code == 13 ? "1.0.0" : code == 12 ? "0.7.1" : code == 11 ? "0.7.0" : code == 9 ? "0.6.0" : "0.5.0";
     }
 
     /** Title, then details, in pairs. */
     private static String[] changes(int code) {
+        if (code == 13) return new String[]{
+            T.s("20 manches picantes 🌶️", "20 spicy rounds 🌶️"),
+            T.s("Puzzle, bombe, pickpocket, procès populaire… Elles sont rangées par famille, et chacune s'active à part.",
+                    "Puzzle, bomb, pickpocket, mob trial… Sorted by family, and each one can be turned on separately."),
+            T.s("Photos, vidéos ou les deux", "Photos, videos or both"),
+            T.s("Une partie peut maintenant se jouer seulement en vidéo.", "A game can now be played with videos only."),
+            T.s("Combien ? Mystère…", "How many? Mystery…"),
+            T.s("Le chef peut cacher combien de photos seront jouées.", "The host can hide how many photos will be played."),
+            T.s("Relance une seule photo", "Swap a single photo"),
+            T.s("🎲 en remplace une, ou coches-en plusieurs. Une dernière vérification évite les gaffes.",
+                    "🎲 swaps one, or tick several. A last check avoids blunders."),
+            T.s("Signaler un bug", "Report a bug"),
+            T.s("Le bouton est dans les réglages, qui ne te renvoient plus à l'accueil.",
+                    "The button is in the settings, which no longer send you back to the home page."),
+            T.s("La roue ne s'arrête plus", "The wheel never sleeps"),
+            T.s("Elle repart toute seule quand tu la laisses tranquille.", "It starts again on its own when you leave it alone.")};
         if (code == 12) return new String[]{
             T.s("Une roue fluide", "A smooth wheel"),
             T.s("Elle ne rame plus, même à pleine vitesse.", "It no longer stutters, even at full speed.")};

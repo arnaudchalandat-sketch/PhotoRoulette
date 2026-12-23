@@ -92,6 +92,10 @@ final class OnlineGame {
     private List<MainActivity.MediaItem> media = new ArrayList<>();
     private int mediaCount;
     private boolean tiebreak;
+    /** The number of photos played stays a secret. */
+    private boolean hideCount;
+    private LinearLayout liveView;
+    private String liveShown = "";
     private String uploadState = "";
     private boolean uploadFailed;
     private volatile boolean slowUpload;
@@ -213,7 +217,7 @@ final class OnlineGame {
         Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
     }
 
-    private static String translate(Exception error) {
+    static String translate(Exception error) {
         String message = String.valueOf(error.getMessage());
         switch (message) {
             case "game_not_found": return T.s("code de partie inconnu", "unknown game code");
@@ -233,6 +237,7 @@ final class OnlineGame {
             case "server_full": return T.s("trop de monde joue en ce moment, réessaie plus tard", "too many people are playing right now, try again later");
             case "games_paused": return T.s("les nouvelles parties sont suspendues pour le moment", "new games are suspended for now");
             case "too_many_games": return T.s("trop de parties créées depuis ce réseau, réessaie dans une heure", "too many games created from this network, try again in an hour");
+            case "too_many_bugs": return T.s("tu en as déjà envoyé plusieurs, réessaie dans une heure", "you already sent several, try again in an hour");
             case "photo_too_large": return T.s("photo trop lourde", "photo too large");
             case "game_storage_full": return T.s("cette partie contient trop de photos", "this game holds too many photos");
             case "key_missing": return T.s("la clé de la partie n'est pas arrivée, le chef est peut-être hors ligne", "the key of the game has not arrived, the host may be offline");
@@ -279,6 +284,7 @@ final class OnlineGame {
         if (busy) return;
         busy = true;
         tiebreak = rules.optBoolean("tiebreak");
+        hideCount = rules.optBoolean("hide_count");
         run(T.s("Création impossible", "Could not create the game"), () -> {
             for (int attempt = 0; ; attempt++) {
                 String newCode = fixedCode == null ? Crypto.newCode() : fixedCode;
@@ -332,6 +338,7 @@ final class OnlineGame {
                     display();
                 } else {
                     tiebreak = game.optBoolean("tiebreak");
+                    hideCount = game.optBoolean("hide_count");
                     activity.chooseMedia(game);
                 }
             });
@@ -609,7 +616,8 @@ final class OnlineGame {
                     final int done = i + 1;
                     handler.post(() -> {
                         if (current != session) return;
-                        uploadState = T.s("Envoi des photos chiffrées : ", "Sending the encrypted photos: ") + done + "/" + Math.min(wanted, items.size())
+                        uploadState = T.s("Envoi chiffré en cours", "Sending, encrypted")
+                                + (hideCount ? "…" : T.s(" : ", ": ") + done + "/" + Math.min(wanted, items.size()))
                                 + (slowUpload ? Settings.on(Settings.DATA_SAVER) ? T.s("\nPhotos allégées", "\nLighter photos")
                                         : T.s("\nConnexion lente : photos allégées", "\nSlow connection: lighter photos") : "");
                         updateUploadViews();
@@ -619,7 +627,7 @@ final class OnlineGame {
                 target.call("ready", args());
                 handler.post(() -> {
                     if (current != session) return;
-                    uploadState = T.s("Photos envoyées : tu es prêt.", "Photos sent: you are ready.");
+                    uploadState = T.s("Tout est envoyé : tu es prêt.", "Everything is sent: you are ready.");
                     updateUploadViews();
                 });
             } catch (Exception error) {
@@ -782,6 +790,7 @@ final class OnlineGame {
             String key = "question " + id + round.optBoolean("answered");
             if (!key.equals(screen)) showQuestion(state, round, key);
             updateWaiting(state, round);
+            updateLive(state, round);
             tick();
         }
         updateQuality();
@@ -818,6 +827,7 @@ final class OnlineGame {
         uploadFailed = false;
         shownScores.clear();
         tiebreak = state.optBoolean("tiebreak");
+        hideCount = state.optBoolean("hide_count");
         effects.stopMusic();
         prefs("current_game").edit().putString("code", code).putString("nickname", nickname).apply();
         sendAvatar();
@@ -845,8 +855,13 @@ final class OnlineGame {
             return;
         }
         if (!screen.startsWith("question ")) return;
-        updateTimer(round.optString("id"), lastState.optLong("response_seconds") * 1000);
+        updateTimer(round.optString("id"), duration(round));
         handler.postDelayed(tick, 1000);
+    }
+
+    /** Some special rounds are shorter than the others. */
+    private long duration(JSONObject round) {
+        return round.optLong("duration_ms", lastState.optLong("response_seconds") * 1000);
     }
 
     private void updateTimer(String roundId, long total) {
@@ -857,7 +872,7 @@ final class OnlineGame {
         }
         timerView.set(deadline, timerTotal);
         long left = deadline - System.currentTimeMillis();
-        if (left > 0 && left < 3600 && screen.endsWith("false")) effects.tick();
+        if (left > 0 && left < 3600 && screen.endsWith("false") && !timerView.isMystery()) effects.tick();
     }
 
     private LinearLayout newScreen(String key, String title) {
@@ -868,6 +883,8 @@ final class OnlineGame {
         modeLevels = null;
         qualityView = null;
         waitingView = null;
+        liveView = null;
+        liveShown = "";
         waitingShown = "";
         rulesView = null;
         countdownView = null;
@@ -1324,14 +1341,14 @@ final class OnlineGame {
         String mode = round.isNull("mode") ? "" : round.optString("mode");
         String title = round.optBoolean("tiebreak") ? T.s("Départage !", "Tiebreak!")
                 : round.optBoolean("finale") ? T.s("Dernière manche !", "Last round!")
-                : !mode.isEmpty() ? Rules.modeName(mode) : T.s("Prêts ?", "Ready?");
+                : !mode.isEmpty() ? Modes.name(mode) : T.s("Prêts ?", "Ready?");
         layout.addView(centered(title, 42));
         List<String> details = new ArrayList<>();
         if (round.optBoolean("tiebreak")) details.add(T.s("Les premiers sont à égalité. Une photo va décider.", "The leaders are tied. One photo will decide."));
         if (round.optBoolean("finale")) details.add(T.s("Les points comptent double.", "Points count double."));
         if (!mode.isEmpty()) {
-            if (!title.equals(Rules.modeName(mode))) details.add(Rules.modeName(mode) + ".");
-            details.add(Rules.modeDetail(mode));
+            if (!title.equals(Modes.name(mode))) details.add(Modes.name(mode) + ".");
+            details.add(Modes.detail(mode));
         }
         if (details.isEmpty()) details.add(T.s("Une photo sort. Trouve le coupable.", "A photo comes up. Find the culprit."));
         layout.addView(centered(String.join(" ", details), 20));
@@ -1353,15 +1370,17 @@ final class OnlineGame {
     private void showQuestion(JSONObject state, JSONObject round, String key) {
         boolean answered = round.optBoolean("answered");
         boolean watching = !round.optBoolean("can_answer", true);
+        String mode = round.isNull("mode") ? "" : round.optString("mode");
         LinearLayout layout = newScreen(key, null);
         LinearLayout header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView number = Ui.title(activity, round.optBoolean("tiebreak") ? T.s("Départage", "Tiebreak")
-                : T.s("Manche ", "Round ") + round.optInt("number") + "/" + round.optInt("total")
+                : T.s("Manche ", "Round ") + round.optInt("number") + (state.optBoolean("hide_count") ? "" : "/" + round.optInt("total"))
                 + (round.optBoolean("finale") ? " ×2" : ""), 18);
         number.setPadding(0, 0, activity.dp(12), 0);
         header.addView(number);
         timerView = new Ui.TimerBar(activity);
+        timerView.setMystery("bomb".equals(mode));
         header.addView(timerView, new LinearLayout.LayoutParams(0, activity.dp(34), 1));
         if (state.optBoolean("is_host")) {
             TextView pause = Ui.title(activity, "Pause", 17);
@@ -1380,8 +1399,14 @@ final class OnlineGame {
                 : watching ? T.s("Tu regardes seulement", "You are only watching") : T.s("C'est à qui, ça ?", "Whose is this?"), 32);
         questionView = question;
         layout.addView(question);
+        if (!mode.isEmpty()) layout.addView(centered(Modes.name(mode) + T.s(" : ", ": ") + Modes.detail(mode), 15));
         addMedia(layout, state, round, key, !answered);
         if (!answered) effects.round();
+        if ("live".equals(mode)) {
+            liveView = activity.cardLayout();
+            liveView.setVisibility(View.GONE);
+            layout.addView(liveView);
+        }
         if (answered || watching) {
             layout.addView(centered(answered ? T.s("On attend les autres. Garde ton air innocent.", "Waiting for the others. Look innocent.")
                     : T.s("Les ex æquo se départagent.", "The tied players are fighting it out."), 18));
@@ -1408,7 +1433,8 @@ final class OnlineGame {
                 row.setClipChildren(false);
                 layout.addView(row);
             }
-            View answer = new Ui.AnswerTile(activity, nameOf(players, player.optString("id")), avatarView(player));
+            boolean masked = "masks".equals(round.optString("mode"));
+            View answer = new Ui.AnswerTile(activity, masked ? "???" : nameOf(players, player.optString("id")), avatarView(player));
             answer.setOnClickListener(v -> {
                 if (Settings.on(Settings.CONFIRM_ANSWER) && !v.isSelected()) {
                     for (View other : answers) other.setSelected(other == v);
@@ -1424,6 +1450,20 @@ final class OnlineGame {
         }
         // As tall as the row: with its own height, this filler would flatten the last player.
         if (players.length() % 2 != 0) row.addView(new android.widget.Space(activity), Ui.params(0, -1, 1, activity.dp(4)));
+    }
+
+    /** Rule "live votes": who blames whom, as it happens. */
+    private void updateLive(JSONObject state, JSONObject round) {
+        JSONArray votes = round.optJSONArray("live_votes");
+        if (liveView == null || votes == null || votes.length() == 0 || liveShown.equals(votes.toString())) return;
+        liveShown = votes.toString();
+        JSONArray players = state.optJSONArray("players");
+        liveView.removeAllViews();
+        liveView.setVisibility(View.VISIBLE);
+        for (int i = 0; i < votes.length(); i++) {
+            JSONObject vote = votes.optJSONObject(i);
+            liveView.addView(activity.label("👉 " + nameOf(players, vote.optString("player")) + " → " + nameOf(players, vote.optString("guess")), 17));
+        }
     }
 
     /** Who is still thinking, with a way to hurry them. */
@@ -1483,7 +1523,9 @@ final class OnlineGame {
         boolean won = points > 0;
         boolean first = !key.regionMatches(0, screen, 0, ("reveal " + round.optString("id")).length());
         LinearLayout layout = newScreen(key, null);
-        layout.addView(centered(nobody ? mine ? T.s("Personne ne t'a grillé !", "Nobody caught you!") : T.s("Tout le monde s'est trompé !", "Everyone got it wrong!")
+        boolean crowd = "crowd".equals(round.optString("mode"));
+        layout.addView(centered(crowd ? won ? T.s("La foule a parlé !", "The crowd has spoken!") : T.s("Seul contre la foule…", "Alone against the crowd…")
+                : nobody ? mine ? T.s("Personne ne t'a grillé !", "Nobody caught you!") : T.s("Tout le monde s'est trompé !", "Everyone got it wrong!")
                 : line(won, round.optString("id")), 36));
 
         LinearLayout ownerCard = activity.cardLayout();
@@ -1494,12 +1536,13 @@ final class OnlineGame {
                 : mine ? T.s("C'était toi", "It was you") : T.s("C'était ", "It was ") + nameOf(players, ownerId), 24);
         ownerView.setPadding(activity.dp(10), 0, activity.dp(8), 0);
         ownerCard.addView(ownerView, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView stamp = Ui.title(activity, "+" + points, 26);
+        TextView stamp = Ui.title(activity, (points < 0 ? "−" : "+") + Math.abs(points), 26);
         Ui.sticker(stamp, won ? Ui.YELLOW : android.graphics.Color.WHITE, 14, 0);
         stamp.setTextColor(Ui.INK);
         stamp.setPadding(activity.dp(12), activity.dp(4), activity.dp(12), activity.dp(4));
         stamp.setRotation(6);
-        stamp.setContentDescription(T.s("Tu gagnes " + points + " points", "You win " + points + " points"));
+        stamp.setContentDescription(points < 0 ? T.s("Tu perds " + -points + " points", "You lose " + -points + " points")
+                : T.s("Tu gagnes " + points + " points", "You win " + points + " points"));
         ownerCard.addView(stamp);
         layout.addView(ownerCard);
         addBonuses(layout, round);
@@ -1544,9 +1587,11 @@ final class OnlineGame {
             lines.add("+" + bonus.optInt("points") + " " + ("fastest".equals(kind) ? T.s("le plus rapide", "the fastest")
                     : "streak".equals(kind) ? T.s("série de ", "streak of ") + bonus.optInt("length") : T.s("personne n'a trouvé", "nobody found out")));
         }
-        if (round.optBoolean("finale") && base > 0) lines.add(0, T.s("Points doublés", "Double points"));
+        JSONArray extras = round.optJSONArray("my_extras");
+        for (int i = 0; extras != null && i < extras.length(); i++) lines.add(Modes.result(extras.optJSONObject(i)).trim());
+        if (round.optBoolean("finale") && round.optInt("my_earned", base) > 0) lines.add(0, T.s("Points doublés", "Double points"));
         for (String line : lines) {
-            TextView view = badge(line, Ui.YELLOW);
+            TextView view = badge(line, line.startsWith("-") ? Ui.PINK : Ui.YELLOW);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
             params.gravity = Gravity.CENTER_HORIZONTAL;
             params.setMargins(0, activity.dp(3), 0, activity.dp(3));
@@ -1611,7 +1656,9 @@ final class OnlineGame {
     private void addMedia(LinearLayout layout, JSONObject state, JSONObject round, String key, boolean animate) {
         boolean video = "video".equals(round.optString("kind"));
         boolean revealed = round.optBoolean("revealed");
-        String mode = video || revealed || round.isNull("mode") ? "" : round.optString("mode");
+        String rule = round.isNull("mode") ? "" : round.optString("mode");
+        String mode = video || revealed || !Modes.onPhoto(rule) ? "" : rule;
+        int seed = Ui.seed(round.optString("id"));
         String path = round.optString("path");
         View view;
         if (video) {
@@ -1626,7 +1673,8 @@ final class OnlineGame {
             });
             view = player;
         } else {
-            ImageView image = new ImageView(activity);
+            Modes.Photo image = new Modes.Photo(activity);
+            image.setMode(mode, seed);
             image.setBackgroundColor(Ui.INK);
             image.setScaleType("zoom".equals(mode) ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
             view = image;
@@ -1638,11 +1686,13 @@ final class OnlineGame {
         int height = Math.max(activity.dp(200), (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.36f));
         // The frame hides what a zoomed photo shows outside.
         FrameLayout frame = new FrameLayout(activity);
-        frame.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        // A video keeps its shape, whatever the room it gets.
+        if (video) frame.setBackgroundColor(Ui.INK);
+        frame.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         FrameLayout.LayoutParams frameParams = new FrameLayout.LayoutParams(-1, height);
         if (!video) {
             frameParams.bottomMargin = activity.dp(24);
-            TextView hint = Ui.text(activity, mode.isEmpty() ? T.s("Touche pour zoomer", "Tap to zoom") : Rules.modeName(mode), 14);
+            TextView hint = Ui.text(activity, mode.isEmpty() ? T.s("Touche pour zoomer", "Tap to zoom") : Modes.name(mode), 14);
             hint.setTextColor(Ui.INK);
             hint.setGravity(Gravity.CENTER);
             polaroid.addView(hint, new FrameLayout.LayoutParams(-1, activity.dp(24), Gravity.BOTTOM));
@@ -1663,7 +1713,8 @@ final class OnlineGame {
             synchronized (path.intern()) {
                 file = fetch(round);
             }
-            Bitmap bitmap = video ? null : Photos.decode(file, Photos.MAX_SIDE);
+            Bitmap photo = video ? null : Photos.decode(file, Photos.MAX_SIDE);
+            Bitmap bitmap = "puzzle".equals(mode) ? Modes.puzzle(photo, seed) : photo;
             Bitmap[] levels = "blur".equals(mode) ? blurred(bitmap) : null;
             handler.post(() -> {
                 if (!key.equals(screen)) return;
@@ -1692,11 +1743,8 @@ final class OnlineGame {
     }
 
     private void showImage(ImageView image, Bitmap bitmap, Bitmap[] levels, String mode, String roundId) {
-        if ("bw".equals(mode)) {
-            android.graphics.ColorMatrix grey = new android.graphics.ColorMatrix();
-            grey.setSaturation(0);
-            image.setColorFilter(new android.graphics.ColorMatrixColorFilter(grey));
-        }
+        if ("bw".equals(mode) || "negative".equals(mode)) image.setColorFilter(Modes.filter(mode));
+        if ("upside".equals(mode)) image.setRotation(180);
         if ("zoom".equals(mode)) {
             int seed = Ui.seed(roundId);
             image.setPivotX(image.getWidth() * (0.3f + seed % 100 / 250f));
@@ -1716,8 +1764,9 @@ final class OnlineGame {
     /** Sharpens, moves back or hides the photo as time goes by. */
     private void modeTick() {
         handler.removeCallbacks(modeTick);
-        if (modeImage == null || lastState == null || modeName.isEmpty() || "bw".equals(modeName)) return;
-        float total = Math.max(1, lastState.optLong("response_seconds") * 1000f);
+        JSONObject round = lastState == null ? null : lastState.optJSONObject("round");
+        if (modeImage == null || round == null) return;
+        float total = Math.max(1, duration(round));
         float spent = Math.max(0, Math.min(1, 1 - (deadline - System.currentTimeMillis()) / total));
         if ("blur".equals(modeName)) {
             modeImage.setImageBitmap(modeLevels[Math.min(modeLevels.length - 1, (int) (spent * modeLevels.length))]);
@@ -1725,10 +1774,16 @@ final class OnlineGame {
             float scale = 1.4f + 6 * (1 - spent) * (1 - spent);
             modeImage.setScaleX(scale);
             modeImage.setScaleY(scale);
-        } else {
+        } else if ("flash".equals(modeName)) {
             modeImage.setVisibility(System.currentTimeMillis() < flashUntil ? View.VISIBLE : View.INVISIBLE);
+        } else if ("blink".equals(modeName)) {
+            modeImage.setVisibility(spent * total % 1800 < 350 ? View.VISIBLE : View.INVISIBLE);
+        } else if ("keyhole".equals(modeName) || "curtain".equals(modeName)) {
+            ((Modes.Photo) modeImage).setSpent(spent);
+        } else {
+            return;
         }
-        handler.postDelayed(modeTick, 80);
+        handler.postDelayed(modeTick, "keyhole".equals(modeName) ? 33 : 80);
     }
 
     // ---- Scores

@@ -34,6 +34,8 @@ final class Wheel extends View {
     private static final float FRICTION = 10;
     private static final float DRAG = 0.12f;
     private static final float IDLE = 10;
+    /** Time without any touch before the motor starts again. */
+    private static final long REST_MS = 4000;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -52,6 +54,8 @@ final class Wheel extends View {
     /** True until the first touch: a small motor keeps it moving. */
     private boolean idle = true;
     private boolean spinning;
+    private boolean held;
+    private float motor = IDLE;
     private float heldAt;
     private float heldSpeed;
     private float travelled;
@@ -130,7 +134,15 @@ final class Wheel extends View {
 
     private void advance(float elapsed) {
         for (float left = elapsed; left > 0 && spinning; left -= 0.002f) turn(Math.min(0.002f, left));
-        if (idle) angle += IDLE * elapsed;
+        if (!idle && !spinning && !held && SystemClock.uptimeMillis() - wonAt > REST_MS) {
+            idle = true;
+            motor = 0;
+        }
+        if (idle) {
+            // Gently up to its normal speed, in the direction of the last spin.
+            motor = Math.min(IDLE, motor + 5 * elapsed);
+            angle += direction * motor * elapsed;
+        }
         angle %= 360;
         // The pointer follows the peg that pushes it, then springs back.
         float peg = peg();
@@ -159,6 +171,7 @@ final class Wheel extends View {
                 if (Math.hypot(x, y) > getWidth() / 2f) return false;
                 getParent().requestDisallowInterceptTouchEvent(true);
                 idle = false;
+                held = true;
                 spinning = false;
                 winner = -1;
                 speed = 0;
@@ -180,11 +193,13 @@ final class Wheel extends View {
                 heldSpeed += (moved * 1000 / time - heldSpeed) * 0.5f;
                 break;
             case MotionEvent.ACTION_UP:
+                held = false;
                 // A finger that stopped before leaving throws nothing.
                 if (travelled < 6) performClick();
                 else launch(event.getEventTime() - heldTime > 120 ? direction : heldSpeed);
                 break;
             case MotionEvent.ACTION_CANCEL:
+                held = false;
                 launch(direction);
                 break;
             default:

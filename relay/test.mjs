@@ -319,11 +319,115 @@ try {
   check('team score is an average', ana.state.team_scores[1] === scores.find(player => player.team === 1).score);
   for (const player of players) { await player.call('leave'); player.socket.close(); }
 
+  // Spicy rounds: one game of nine rounds per rule, Ana always right, the others always wrong.
+  const spicy = async (mode, extra = {}) => {
+    players = trio(); [ana, bob, cleo] = players;
+    const room = await gather(players, { countdown: false, bonuses: false, finale: false, modes: [mode], response_seconds: 10, ...extra });
+    for (const player of players) await player.send();
+    await ana.call('start');
+    const round = await ana.until(s => s.round);
+    await Promise.all(players.map(player => player.until(s => s.round)));
+    return { room, round: round.round, owner: ownerOf(round.round.path) };
+  };
+  const vote = async (player, target) => player.call('answer', { round: player.state.round.id, player: target.state.me });
+  const result = async player => (await player.until(s => s.round?.revealed)).round;
+  const leave = async () => { for (const player of players) { await player.call('leave'); player.socket.close(); } };
+  const others = owner => players.filter(player => player !== owner);
+
+  if (!remote) {
+    let { round, owner } = await spicy('allin', { hide_count: true, photos: false });
+    check('hidden number and videos only announced', bob.state.hide_count === true && bob.state.photos === false && bob.state.videos === true);
+    let [one, two] = others(owner);
+    await vote(one, owner); await vote(two, two); await vote(owner, one);
+    let mine = await result(one);
+    check('double or nothing: doubled', mine.my_extras[0].kind === 'allin' && mine.my_points === mine.my_earned && mine.my_points > 100);
+    check('double or nothing: never below zero', (await result(two)).my_extras[0].points === -50 && (await result(two)).my_points === 0
+      && two.state.players.every(player => player.score >= 0));
+    await leave();
+
+    ({ round, owner } = await spicy('sprint'));
+    check('sprint lasts five seconds', round.duration_ms === 5000 && round.starts_in_ms + 5200 > round.remaining_ms);
+    await leave();
+    ({ round, owner } = await spicy('bomb'));
+    check('the bomb hides its time', round.duration_ms === 10000 && round.remaining_ms > 9500);
+    await leave();
+
+    ({ round, owner } = await spicy('first')); [one, two] = others(owner);
+    await vote(one, owner); await vote(two, owner); await vote(owner, one);
+    check('only the first one scores', (await result(one)).my_points > 0 && (await result(two)).my_points === 0);
+    await leave();
+
+    ({ round, owner } = await spicy('solo')); [one, two] = others(owner);
+    await vote(one, owner); await vote(two, two); await vote(owner, one);
+    check('alone to find: 200 points', (await result(one)).my_points === 200);
+    await leave();
+
+    ({ round, owner } = await spicy('trap')); [one, two] = others(owner);
+    await vote(one, two); await vote(two, one); await vote(owner, one);
+    check('trap: 40 points per fooled player', (await result(owner)).my_points === 80);
+    await leave();
+
+    ({ round, owner } = await spicy('live')); [one, two] = others(owner);
+    await vote(one, two);
+    check('votes seen live, without the truth', (await two.until(s => s.round.live_votes?.length === 1)).round.live_votes[0].guess === two.state.me
+      && two.state.round.owner_id === null);
+    await leave();
+
+    ({ round, owner } = await spicy('crowd')); [one, two] = others(owner);
+    await vote(one, two); await vote(two, owner); await vote(owner, two);
+    check('the crowd is always right', (await result(one)).my_points === 100 && (await result(two)).my_points === 0 && (await result(owner)).my_points === 100);
+    await leave();
+
+    ({ round, owner } = await spicy('scapegoat')); [one, two] = others(owner);
+    await vote(one, two); await vote(two, owner); await vote(owner, two);
+    check('scapegoat loses points', (await result(two)).my_extras.some(extra => extra.kind === 'scapegoat' && extra.points === -50));
+    await leave();
+
+    ({ round, owner } = await spicy('jackpot')); [one, two] = others(owner);
+    await vote(one, owner); await vote(two, two); await vote(owner, one);
+    check('jackpot multiplies', (mine = await result(one)).my_extras[0].factor >= 1 && mine.my_extras[0].factor <= 5);
+    await leave();
+
+    // Two rules that depend on the scores: checked from the second round.
+    for (const mode of ['thief', 'robin']) {
+      ({ round, owner } = await spicy(mode, { next_delay_seconds: 0 })); [one, two] = others(owner);
+      await vote(owner, owner); await vote(one, one); await vote(two, two);
+      await result(ana); await ana.call('next');
+      let seen = false;
+      for (let n = 2; n <= 9 && !seen; n++) {
+        state = await ana.until(s => s.round?.number === n);
+        await Promise.all(players.map(player => player.until(s => s.round?.number === n)));
+        const holder = ownerOf(state.round.path);
+        const before = Object.fromEntries(state.players.map(player => [player.id, player.score]));
+        for (const player of others(holder)) await vote(player, holder);
+        await vote(holder, others(holder)[0]);
+        const got = await Promise.all(players.map(result));
+        const extras = got.flatMap(item => item.my_extras);
+        if (mode === 'thief' && before[holder.state.me] >= 2) {
+          seen = true;
+          check('pickpocket: what is stolen is lost', extras.reduce((sum, extra) => sum + extra.points, 0) === 0 && extras.length === 3);
+        }
+        if (mode === 'robin' && extras.some(extra => extra.kind === 'poor')) { seen = true; check('Robin Hood helps the last one', true); }
+        await ana.call('next');
+      }
+      if (!seen) check(mode + ' never happened', false);
+      await leave();
+    }
+  }
+
+  // Reports of the players.
+  const report = (body, method = 'POST') => http(method, '/bug', 'none', JSON.stringify(body));
+  check('empty report refused', (await report({ text: ' ', info: 'x' })).status === 400);
+  if (!remote) {
+    for (let i = 0; i < 5; i++) await report({ text: 'La roue est trop belle ' + i, info: '1.0.0, Android 16' });
+    check('too many reports refused', (await report({ text: 'encore', info: 'x' })).data.error === 'too_many_bugs');
+  }
+
   check('panel refused without the key', (await http('GET', '/admin', randomBytes(24).toString('hex'))).status === 403);
   if (!remote) {
     const panel = (await http('GET', '/admin', ownerKey)).data;
-    check(`panel (${JSON.stringify(panel.days[0])})`, panel.days[0].games === 8 && panel.days[0].requests > 20);
-    check('panel: abandoned game not counted as playing', panel.players === 0 && panel.playing === 0 && panel.empty === 2
+    check(`panel (${JSON.stringify(panel.days[0])})`, panel.days[0].games > 8 && panel.days[0].requests > 20);
+    check('panel: abandoned game not counted as playing', panel.players === 0 && panel.playing === 0 && panel.empty >= 2
       && panel.empty_bytes > 6_000_000 && panel.empty_until > Date.now() && panel.empty_until < Date.now() + 6 * 60_000);
     check('games left estimated', panel.games_left > 0);
     const phone = () => {
@@ -337,6 +441,9 @@ try {
     let signedOk = true;
     for (let i = 0; i < 20; i++) signedOk &&= (await mine('GET')).status === 200;
     check('signed requests accepted', signedOk);
+    const bugs = (await mine('GET')).data.bugs;
+    check('reports in the panel', bugs.length === 5 && bugs[0].message.endsWith('4') && bugs[0].info.startsWith('1.0.0'));
+    check('reports cleared', (await mine('POST', '{"clear_bugs":true}')).data.bugs.length === 0);
     check('another phone refused', (await phone()('GET')).data.error === 'other_device');
     check('key alone refused', (await http('GET', '/admin', ownerKey)).data.error === 'other_device');
     const zoe = new Player('Zoe');

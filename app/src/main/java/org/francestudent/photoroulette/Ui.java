@@ -681,10 +681,21 @@ final class Ui {
         private final Path clip = new Path();
         private long deadline;
         private long total = 1;
+        private boolean mystery;
 
         TimerBar(Context context) {
             super(context);
             setContentDescription(T.s("Temps restant", "Time left"));
+        }
+
+        boolean isMystery() {
+            return mystery;
+        }
+
+        /** Full bar with a question mark: nobody knows when it ends. */
+        void setMystery(boolean mystery) {
+            this.mystery = mystery;
+            invalidate();
         }
 
         void set(long deadline, long total) {
@@ -696,7 +707,7 @@ final class Ui {
         @Override
         protected void onDraw(Canvas canvas) {
             long remaining = Math.max(0, deadline - System.currentTimeMillis());
-            float part = Math.min(1, remaining / (float) total);
+            float part = mystery ? 1 : Math.min(1, remaining / (float) total);
             float half = dp(1.5f);
             float r = getHeight() / 2f;
             paint.setStyle(Paint.Style.FILL);
@@ -706,7 +717,7 @@ final class Ui {
             clip.addRoundRect(half, half, getWidth() - half, getHeight() - half, r, r, Path.Direction.CW);
             canvas.save();
             canvas.clipPath(clip);
-            paint.setColor(part > 0.5f ? GREEN : part > 0.25f ? YELLOW : ORANGE);
+            paint.setColor(mystery ? ORANGE : part > 0.5f ? GREEN : part > 0.25f ? YELLOW : ORANGE);
             canvas.drawRect(0, 0, getWidth() * part, getHeight(), paint);
             canvas.restore();
             ink(paint);
@@ -716,8 +727,8 @@ final class Ui {
             paint.setTypeface(display);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(getHeight() * 0.58f);
-            canvas.drawText((remaining + 999) / 1000 + " s", getWidth() / 2f, getHeight() * 0.71f, paint);
-            if (remaining > 0) postInvalidateDelayed(animated() ? 33 : 250);
+            canvas.drawText(mystery ? "💣 ?" : (remaining + 999) / 1000 + " s", getWidth() / 2f, getHeight() * 0.71f, paint);
+            if (remaining > 0 && !mystery) postInvalidateDelayed(animated() ? 33 : 250);
         }
     }
 
