@@ -282,7 +282,8 @@ try {
   state = await ana.until(s => s.status === 'finished');
   const top = [...state.players].sort((a, b) => b.score - a.score);
   check('tiebreak decides', top[0].id === winner.state.me && top[0].score > top[1].score);
-  check('titles given', state.players.every(player => player.title) && new Set(state.players.map(player => player.title)).size === 3);
+  check('titles given', state.players.every(player => player.title) && state.players.every(player => player.titles[0] === player.title && player.titles.length < 3)
+    && new Set(state.players.flatMap(player => player.titles)).size === state.players.flatMap(player => player.titles).length);
   for (const player of players) { await player.call('leave'); player.socket.close(); }
   await sleep(500);
   check('a finished room gives its code back', (await new Player('Ana').create(code)).status === 201);

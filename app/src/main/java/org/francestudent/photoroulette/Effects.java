@@ -5,65 +5,80 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
-import android.media.ToneGenerator;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Random;
 
-/** Sounds, computed by the app, and vibrations. Everything follows the silent mode of the phone. */
+/** Sounds, computed by the app, and vibrations. The volume is the one of the media, as in other games. */
 final class Effects {
     private static final int RATE = 22050;
 
     private final AudioManager audio;
     private final Vibrator vibrator;
-    private ToneGenerator tones;
-    private AudioTrack drum;
+    /** A few copies of the click, so that fast ones can overlap. */
+    private final Map<String, AudioTrack[]> tracks = new HashMap<>();
+    private final Map<String, Integer> turns = new HashMap<>();
     private AudioTrack music;
 
     Effects(Context context) {
         audio = context.getSystemService(AudioManager.class);
         vibrator = context.getSystemService(Vibrator.class);
-        try {
-            tones = new ToneGenerator(AudioManager.STREAM_SYSTEM, 70);
-        } catch (RuntimeException unavailable) {
-            tones = null;
-        }
     }
 
     void round() {
-        play(ToneGenerator.TONE_PROP_PROMPT, 180);
+        play("round", 1);
         vibrate(0, 40);
     }
 
     void win() {
-        play(ToneGenerator.TONE_PROP_ACK, 250);
+        play("win", 1);
         vibrate(0, 50, 70, 50, 70, 120);
     }
 
     void lose() {
-        play(ToneGenerator.TONE_PROP_NACK, 300);
+        play("lose", 1);
         vibrate(0, 250);
     }
 
     void tick() {
-        play(ToneGenerator.TONE_PROP_BEEP, 60);
+        play("tick", 1);
     }
 
     void nudge() {
-        play(ToneGenerator.TONE_PROP_BEEP2, 250);
+        play("nudge", 1);
         vibrate(0, 120, 80, 120, 80, 250);
+    }
+
+    /** One peg of the wheel on the home page. */
+    void click(float strength) {
+        play("click", 0.3f + 0.7f * strength);
+        if (vibrator != null && vibrator.hasVibrator() && Settings.on(Settings.VIBRATION)) {
+            vibrator.vibrate(VibrationEffect.createOneShot(8, 40 + (int) (120 * strength)));
+        }
+    }
+
+    void wheelStopped() {
+        play("stop", 1);
+        vibrate(0, 40, 60, 90);
+    }
+
+    /** Why nothing can be heard, or null. */
+    String silence() {
+        if (!Settings.on(Settings.SOUND) && !Settings.on(Settings.MUSIC)) return null;
+        if (audio.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
+            return T.s("Pas de son : ton téléphone est en silencieux.", "No sound: your phone is silent.");
+        }
+        return audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 ? null
+                : T.s("Pas de son : monte le volume des médias.", "No sound: turn the media volume up.");
     }
 
     /** Lasts a little less than a second. */
     void drumRoll() {
         vibrate(0, 25, 45, 25, 45, 25, 45, 25, 45, 25, 45, 25, 45, 25, 45, 25, 45, 160);
-        if (!audible(Settings.SOUND)) return;
-        if (drum == null) drum = track(drumSamples(), false);
-        if (drum == null) return;
-        drum.stop();
-        drum.reloadStaticData();
-        drum.play();
+        play("drum", 1);
     }
 
     void startMusic() {
@@ -78,7 +93,7 @@ final class Effects {
     }
 
     private boolean audible(String setting) {
-        return Settings.on(setting) && audio.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
+        return Settings.on(setting) && audio.getRingerMode() != AudioManager.RINGER_MODE_SILENT;
     }
 
     private static AudioTrack track(short[] samples, boolean loop) {
@@ -145,8 +160,50 @@ final class Effects {
         }
     }
 
-    private void play(int tone, int duration) {
-        if (tones != null && Settings.on(Settings.SOUND)) tones.startTone(tone, duration);
+    private void play(String name, float volume) {
+        if (!audible(Settings.SOUND)) return;
+        AudioTrack[] copies = tracks.computeIfAbsent(name, key -> new AudioTrack["click".equals(key) ? 6 : 1]);
+        int turn = turns.merge(name, 1, Integer::sum) % copies.length;
+        if (copies[turn] == null) copies[turn] = track(samples(name), false);
+        AudioTrack track = copies[turn];
+        if (track == null) return;
+        track.stop();
+        track.reloadStaticData();
+        track.setVolume(volume);
+        track.play();
+    }
+
+    /** Tunes are pairs: start in milliseconds, then note. */
+    private static short[] samples(String name) {
+        switch (name) {
+            case "drum": return drumSamples();
+            case "click": return clickSamples();
+            case "tick": return tune(5000, 0.05, 0, 84);
+            case "round": return tune(5500, 0.14, 0, 67, 110, 74);
+            case "win": return tune(5500, 0.18, 0, 72, 90, 76, 180, 79, 270, 84);
+            case "lose": return tune(5500, 0.2, 0, 60, 170, 55, 340, 48);
+            case "nudge": return tune(7000, 0.05, 0, 76, 110, 76, 220, 76, 400, 83);
+            default: return tune(5500, 0.22, 0, 76, 120, 83);
+        }
+    }
+
+    private static short[] tune(double volume, double seconds, int... notes) {
+        short[] samples = new short[(int) (RATE * (notes[notes.length - 2] / 1000.0 + seconds * 4)) + 1];
+        for (int i = 0; i < notes.length; i += 2) note(samples, RATE * notes[i] / 1000, notes[i + 1], volume, seconds);
+        return samples;
+    }
+
+    /** Plastic pointer against a peg. */
+    private static short[] clickSamples() {
+        short[] samples = new short[RATE / 25];
+        Random random = new Random(5);
+        for (int i = 0; i < samples.length; i++) {
+            double t = i / (double) RATE;
+            double wave = 0.6 * Math.sin(2 * Math.PI * 1500 * t) + 0.3 * Math.sin(2 * Math.PI * 640 * t)
+                    + 0.4 * (random.nextDouble() * 2 - 1);
+            samples[i] = (short) (15000 * Math.exp(-t / 0.005) * wave);
+        }
+        return samples;
     }
 
     private void vibrate(long... pattern) {

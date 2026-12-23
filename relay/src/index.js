@@ -59,7 +59,11 @@ function readRules(body) {
   };
 }
 
-const newStats = () => ({ right: 0, wrong: 0, fooled: 0, accused: 0, spent: 0, streak: 0 });
+const newStats = () => ({
+  right: 0, wrong: 0, fooled: 0, accused: 0, spent: 0, streak: 0,
+  fastest: 0, slow: 0, missed: 0, special: 0, cold: 0, coldest: 0, photos: 0, unseen: 0, caught: 0, mirror: 0,
+  hasty: 0, finale: false, targets: {}, unmasked: [],
+});
 
 /** The owner signs with a key that never leaves his phone: a leaked admin key is not enough. */
 async function signed(key, sign, text) {
@@ -450,15 +454,19 @@ export class Room extends DurableObject {
       const answer = round.answers[player.id];
       const found = right.includes(player.id);
       const bonuses = [];
-      player.stats ??= newStats();
+      player.stats = { ...newStats(), ...player.stats };
       if (player.id === owner) {
         for (const [id, other] of Object.entries(round.answers)) if (id !== owner && other.player !== owner) player.stats.fooled++;
+        player.stats.photos++;
+        if (round.nobody) player.stats.unseen++;
+        if (guessers.length && right.length === guessers.length) player.stats.caught++;
         if (round.nobody && (round.only ? round.only.includes(owner) : game.bonuses)) bonuses.push({ kind: 'ghost', points: GHOST_BONUS });
       } else if (guessers.includes(player) || answer) {
         player.streak = found ? (player.streak ?? 0) + 1 : 0;
         player.stats.streak = Math.max(player.stats.streak, player.streak);
         player.stats[found ? 'right' : 'wrong']++;
-        if (found) player.stats.spent += answer.spent;
+        this.noteGuess(player, answer, found, owner);
+        if (right[0] === player.id && guessers.length > 1) player.stats.fastest++;
         if (found && game.bonuses && !round.only) {
           if (right[0] === player.id && guessers.length > 1) bonuses.push({ kind: 'fastest', points: FASTEST_BONUS });
           if (player.streak > 1) bonuses.push({ kind: 'streak', points: Math.min(50, 10 * (player.streak - 1)), length: player.streak });
@@ -469,24 +477,95 @@ export class Room extends DurableObject {
       round.gains[player.id] = { points, bonuses };
       player.score += points;
     }
+    const played = game.media.filter(media => !media.spare);
+    if (!game.half && played.filter(media => media.used).length * 2 >= played.length) {
+      game.half = Object.fromEntries(this.active().map(player => [player.id, this.rank(player)]));
+    }
   }
 
-  /** One title each at most, from the most remarkable to the least. */
+  rank(player) {
+    return 1 + this.active().filter(other => other.score > player.score).length;
+  }
+
+  /** What the titles need to know about one guess. */
+  noteGuess(player, answer, found, owner) {
+    const { stats } = player;
+    const { round } = this.game;
+    stats.cold = found ? 0 : stats.cold + 1;
+    stats.coldest = Math.max(stats.coldest, stats.cold);
+    if (!answer) {
+      stats.missed++;
+      return;
+    }
+    if (answer.spent > 0.65) stats.slow++;
+    if (!found && answer.spent < 0.2) stats.hasty++;
+    if (answer.player === player.id) stats.mirror++;
+    else stats.targets[answer.player] = (stats.targets[answer.player] ?? 0) + 1;
+    if (!found) return;
+    stats.spent += answer.spent;
+    if (round.mode) stats.special++;
+    if (round.finale) stats.finale = true;
+    if (!stats.unmasked.includes(owner)) stats.unmasked.push(owner);
+  }
+
+  /** Two titles each at most. The order changes from one game to the next, the rare ones come first. */
   giveTitles() {
-    const left = this.active().filter(player => player.stats);
-    const give = (title, value) => {
-      const best = left.filter(player => value(player.stats) > 0).sort((a, b) => value(b.stats) - value(a.stats))[0];
-      if (!best) return;
-      best.title = title;
-      left.splice(left.indexOf(best), 1);
+    const { game } = this;
+    const players = this.active().filter(player => player.stats);
+    for (const player of players) player.stats = { ...newStats(), ...player.stats };
+    const best = Math.max(...players.map(player => player.score));
+    const answers = ({ stats }) => stats.right + stats.wrong - stats.missed;
+    const favourite = ({ stats }) => Math.max(0, ...Object.values(stats.targets));
+    // A value above zero deserves the title; the highest one gets it.
+    const rare = {
+      perfect: ({ stats }) => stats.wrong === 0 && stats.right > 2 ? stats.right : 0,
+      comeback: player => Math.max(0, (game.half?.[player.id] ?? 0) - this.rank(player) - (players.length > 4 ? 1 : 0)),
+      unlucky: player => player.score < best && best - player.score <= 40 ? 41 - best + player.score : 0,
+      transparent: ({ stats }) => stats.photos > 1 && stats.caught === stats.photos ? stats.caught : 0,
+      chameleon: ({ stats }) => stats.unseen > 1 ? stats.unseen : 0,
+      mirror: ({ stats }) => stats.mirror > 1 ? stats.mirror : 0,
+      sleeper: ({ stats }) => stats.missed > 1 ? stats.missed : 0,
+      zero: player => player.stats.right === 0 && answers(player) > 2 ? answers(player) : 0,
+      obsessed: player => players.length > 2 && favourite(player) > 2 && favourite(player) > 0.6 * answers(player) ? favourite(player) : 0,
+      stalker: ({ stats }) => players.length > 3 && stats.unmasked.length >= players.length - 1 ? stats.right : 0,
+      streak: ({ stats }) => stats.streak > 2 ? stats.streak : 0,
     };
-    give('ghost', stats => stats.fooled);
-    give('sniper', stats => stats.right > 1 ? 1 - stats.spent / stats.right : 0);
-    give('streak', stats => stats.streak > 2 ? stats.streak : 0);
-    give('suspect', stats => stats.accused);
-    give('detective', stats => stats.right);
-    give('lost', stats => stats.wrong);
-    for (const player of left) player.title = 'tourist';
+    const common = {
+      ghost: ({ stats }) => stats.fooled > 1 ? stats.fooled : 0,
+      sniper: ({ stats }) => stats.right > 1 ? 1 - stats.spent / stats.right : 0,
+      lightning: ({ stats }) => stats.fastest > 1 ? stats.fastest : 0,
+      finisher: ({ stats }) => stats.finale ? 1 : 0,
+      eye: ({ stats }) => stats.special > 1 ? stats.special : 0,
+      sloth: player => player.stats.slow > 1 && player.stats.slow * 2 > answers(player) ? player.stats.slow : 0,
+      trigger: ({ stats }) => stats.hasty > 1 ? stats.hasty : 0,
+      cold: ({ stats }) => stats.coldest > 2 ? stats.coldest : 0,
+      suspect: ({ stats }) => stats.accused > 1 ? stats.accused : 0,
+      angel: ({ stats }) => stats.photos > 1 && stats.accused === 0 ? 1 : 0,
+      detective: ({ stats }) => stats.right,
+      lost: ({ stats }) => stats.wrong,
+    };
+    const shuffled = titles => {
+      const list = Object.entries(titles);
+      for (let i = list.length - 1; i > 0; i--) {
+        const other = random(i + 1);
+        [list[i], list[other]] = [list[other], list[i]];
+      }
+      return list;
+    };
+    const order = [...shuffled(rare), ...shuffled(common)];
+    for (const player of players) player.titles = [];
+    for (const most of [1, 2]) {
+      for (const [title, value] of order) {
+        if (players.some(player => player.titles.includes(title))) continue;
+        const winner = players.filter(player => player.titles.length < most && value(player) > 0)
+          .sort((a, b) => value(b) - value(a))[0];
+        winner?.titles.push(title);
+      }
+    }
+    for (const player of players) {
+      if (!player.titles.length) player.titles.push('tourist');
+      player.title = player.titles[0];
+    }
   }
 
   setPaused(paused) {
@@ -533,11 +612,13 @@ export class Room extends DurableObject {
 
   /** Same players, same rules, new photos. */
   replay() {
+    this.game.half = null;
     const game = this.game;
     for (const player of game.players) {
       player.score = 0;
       player.streak = 0;
       player.stats = newStats();
+      player.titles = null;
       player.title = null;
       if (!this.isActive(player)) continue;
       player.status = this.isPresent(player) ? 'connected' : 'left';
@@ -671,7 +752,7 @@ export class Room extends DurableObject {
       players: this.active().map(player => ({
         id: player.id, nickname: player.nickname, avatar: player.avatar, status: player.status,
         is_host: game.host === player.id, score: player.score, away: Boolean(player.awaySince),
-        team: player.team ?? 0, streak: player.streak ?? 0, title: player.title ?? null,
+        team: player.team ?? 0, streak: player.streak ?? 0, title: player.title ?? null, titles: player.titles ?? null,
       })),
     };
     if (game.teams) {

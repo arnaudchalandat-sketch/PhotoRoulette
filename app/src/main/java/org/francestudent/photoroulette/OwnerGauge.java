@@ -2,6 +2,7 @@ package org.francestudent.photoroulette;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.security.keystore.KeyGenParameterSpec;
@@ -26,16 +27,24 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Personal build only: live numbers, quota, message to the players and emergency stop. */
+/** Live numbers, quota, message to the players and emergency stop. Hidden without the owner key, which the server checks. */
 final class OwnerGauge {
-    static final boolean PERSONAL = true;
+
     private static final String PHONE_KEY = "owner_phone";
     private static final int ALERT_PERCENT = 80;
 
     private OwnerGauge() {
     }
 
+    /** Brought once by the personal build, then kept by the updates. Null on every other phone. */
+    private static String key(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("owner", Context.MODE_PRIVATE);
+        if (OwnerSeed.KEY != null) prefs.edit().putString("key", OwnerSeed.KEY).apply();
+        return prefs.getString("key", null);
+    }
+
     static void attach(MainActivity activity, LinearLayout root) {
+        if (key(activity) == null) return;
         TextView pill = Ui.text(activity, "Serveur : …", 15);
         pill.setGravity(Gravity.CENTER);
         pill.setPadding(activity.dp(14), activity.dp(6), activity.dp(14), activity.dp(6));
@@ -90,7 +99,7 @@ final class OwnerGauge {
             try {
                 String method = order == null ? "GET" : "POST";
                 String body = order == null ? "" : order.toString();
-                numbers = GameServer.request(method, "/admin", OwnerKey.VALUE, order == null ? null : body, signature(method, body));
+                numbers = GameServer.request(method, "/admin", key(activity), order == null ? null : body, signature(method, body));
             } catch (Exception failure) {
                 error = explain(String.valueOf(failure.getMessage()));
             }

@@ -16,6 +16,7 @@ Android 8 ou plus. Gratuit, sans pub, sans compte et sans service Google.
 - Bonus de rapidité, de série et de photo introuvable, dernière manche doublée, départage, titres de fin
 - Deux équipes, réactions, votes affichés, pause, rôle de chef à passer
 - Vidéos de 15 secondes au plus, si le chef les accepte (4K et HDR refusées)
+- Mises à jour téléchargées et installées depuis l'appli, avec l'accord du joueur ; Android vérifie la signature
 - Groupes d'amis qui gardent le même salon, statistiques sur le téléphone
 - Retour dans la partie après une coupure, et bouton Rejouer à la fin
 - Avatars monstres ou photo de profil
@@ -39,7 +40,7 @@ Les limites, pour être honnête :
 | Dossier | Contenu |
 | --- | --- |
 | `app/src/main` | L'application Android, en Java, sans bibliothèque externe |
-| `app/src/public`, `app/src/owner` | Ce qui change entre l'APK public et l'APK du propriétaire (suivi du serveur) |
+| `app/src/public`, `app/src/owner` | Avec ou sans la clé du propriétaire, qui fait apparaître le suivi du serveur |
 | `relay/` | Le serveur : Cloudflare Workers et Durable Objects |
 | `docs/` | Le site, sans outil de compilation ni dépendance |
 | `tools/` | Joueur simulé, pilotage de l'émulateur, connexion lente |
@@ -74,7 +75,7 @@ Le secret facultatif `OWNER_HASH` (SHA-256 de la clé du propriétaire) ouvre la
 
 ## Publier une version
 
-1. Changer `--version-code` et `--version-name` dans `build-windows.ps1`, puis compiler.
+1. Changer `$Code` et `$Name` en haut de `build-windows.ps1`, ajouter la version dans `News.java`, puis compiler.
 2. Créer la release GitHub avec `PhotoRoulette.apk`, exactement sous ce nom : le site et l'application pointent dessus.
 3. Mettre à jour la version et l'empreinte SHA-256 dans `docs/index.html`.
 4. Mettre à jour `LATEST_CODE` et `LATEST_NAME` dans `relay/wrangler.jsonc`, puis redéployer : les anciennes versions proposent alors la mise à jour.

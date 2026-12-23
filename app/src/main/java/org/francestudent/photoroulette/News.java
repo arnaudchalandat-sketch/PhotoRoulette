@@ -15,15 +15,30 @@ final class News {
     }
 
     private static int[] codes() {
-        return new int[]{9, 8};
+        return new int[]{11, 9, 8};
     }
 
     private static String name(int code) {
-        return code == 9 ? "0.6.0" : "0.5.0";
+        return code == 11 ? "0.7.0" : code == 9 ? "0.6.0" : "0.5.0";
     }
 
     /** Title, then details, in pairs. */
     private static String[] changes(int code) {
+        if (code == 11) return new String[]{
+            T.s("Une vraie roue", "A real wheel"),
+            T.s("Les picots la freinent et font plier la flèche. Lance-la avec le doigt et retiens ton souffle à la fin.",
+                    "The pegs slow it down and bend the pointer. Throw it with your finger and hold your breath at the end."),
+            T.s("Mise à jour dans l'appli", "Updates inside the app"),
+            T.s("Plus besoin du navigateur : touche « Installer la version… » sur l'accueil.",
+                    "No more browser: tap \"Install version…\" on the home page."),
+            T.s("Du son, enfin", "Sound at last"),
+            T.s("De nouveaux sons, qui marchent aussi en mode vibreur, au volume des médias.",
+                    "New sounds, which also work in vibrate mode, at the media volume."),
+            T.s("17 titres de plus", "17 more titles"),
+            T.s("Le narcissique, la marmotte, la remontada… et jusqu'à deux titres par joueur.",
+                    "The narcissist, the sleeper, the comeback… and up to two titles per player."),
+            T.s("Pause bien visible", "A pause button you can see"),
+            T.s("Le chef l'a en haut de l'écran pendant chaque manche.", "The host has it at the top of the screen during each round.")};
         if (code == 8) return new String[]{
             T.s("La surprise", "The surprise"),
             T.s("Chacun propose une quinzaine de photos, le jeu en tire quelques-unes en secret.",
@@ -71,11 +86,9 @@ final class News {
         try {
             PackageInfo info = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
             int seen = Settings.number(SEEN, info.firstInstallTime == info.lastUpdateTime ? info.versionCode : BEFORE);
-            if (seen >= info.versionCode) {
-                Settings.set(SEEN, info.versionCode);
-                return false;
-            }
-            return true;
+            for (int code : codes()) if (code > seen && code <= info.versionCode) return true;
+            Settings.set(SEEN, info.versionCode);
+            return false;
         } catch (Exception impossible) {
             return false;
         }

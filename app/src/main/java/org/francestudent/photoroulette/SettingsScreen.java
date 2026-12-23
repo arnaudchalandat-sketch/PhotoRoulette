@@ -21,7 +21,7 @@ final class SettingsScreen {
         root.addView(activity.label(T.s("Réglages", "Settings"), 34));
 
         LinearLayout game = section(root, T.s("Pendant la partie", "During the game"));
-        String silent = T.s("Ils se taisent si ton téléphone est en silencieux.", "They stay quiet when your phone is silent.");
+        String silent = T.s("Ils suivent le volume des médias, et se taisent en mode silencieux.", "They follow the media volume, and stay quiet in silent mode.");
         toggle(game, Settings.SOUND, T.s("Sons", "Sounds"), silent);
         toggle(game, Settings.MUSIC, T.s("Musique du salon", "Lobby music"), null);
         toggle(game, Settings.MUTE_VIDEOS, T.s("Vidéos sans le son", "Mute videos"), null);
@@ -68,6 +68,7 @@ final class SettingsScreen {
 
         LinearLayout about = section(root, T.s("À propos", "About"));
         action(about, T.s("Quoi de neuf ?", "What's new?"), () -> News.show(activity, true, this::show));
+        action(about, T.s("Chercher une mise à jour", "Check for updates"), activity::searchUpdate);
         action(about, T.s("Comment jouer", "How to play"), () -> message(T.s("Comment jouer", "How to play"),
                 T.s("1. Le chef crée une partie, choisit les règles et invite les autres avec un lien, un QR code ou un code.\n\n"
                         + "2. Chacun propose des photos de sa galerie. Le jeu en tire quelques-unes en secret, sauf si le chef a désactivé la surprise.\n\n"

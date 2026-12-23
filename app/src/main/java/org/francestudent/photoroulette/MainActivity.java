@@ -74,6 +74,7 @@ public class MainActivity extends Activity {
     private Profile profile;
     /** Newer version announced by the server, or null. */
     private JSONObject update;
+    private Updater updater;
 
     private EditText nicknameField;
     private EditText codeField;
@@ -105,6 +106,8 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         T.init();
         Ui.init(this);
+        // The volume buttons act on the sounds of the game, even when nothing is playing.
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         profile = new Profile(this);
         game = new OnlineGame(this);
         if (News.pending(this)) News.show(this, false, () -> openInvitation(getIntent()));
@@ -139,6 +142,7 @@ public class MainActivity extends Activity {
             registerScreenCaptureCallback(getMainExecutor(), callback);
         }
         game.visible(true);
+        if (updater != null) updater.resumed();
     }
 
     @Override
@@ -359,20 +363,35 @@ public class MainActivity extends Activity {
 
     /** Asked once per launch. Without an answer, the app simply says nothing. */
     private void checkUpdate() {
+        askVersion(false);
+    }
+
+    /** From the settings: the player gets an answer in every case. */
+    void searchUpdate() {
+        askVersion(true);
+    }
+
+    private void askVersion(boolean asked) {
         new Thread(() -> {
+            JSONObject latest = null;
+            int installed = 0;
             try {
-                JSONObject latest = GameServer.request("GET", "/version", "none", null);
-                int installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    showNotice(latest);
-                    if (latest.optInt("code") <= installed) return;
-                    update = latest;
-                    refreshHome();
-                });
+                latest = GameServer.request("GET", "/version", "none", null);
+                installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
             } catch (Exception offline) {
                 // Asked again at the next launch.
             }
+            JSONObject answer = latest;
+            boolean newer = latest != null && latest.optInt("code") > installed;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (answer != null) showNotice(answer);
+                if (newer) update = answer;
+                if (asked && newer) showUpdate();
+                else if (newer) refreshHome();
+                else if (asked) toast(answer == null ? T.s("Pas de connexion.", "No connection.")
+                        : T.s("Tu as déjà la dernière version.", "You already have the latest version."));
+            });
         }).start();
     }
 
@@ -386,18 +405,20 @@ public class MainActivity extends Activity {
     }
 
     private void showUpdate() {
-        // The personal build has another signature: Android would refuse the public file.
-        String url = OwnerGauge.PERSONAL || update.isNull("url") ? "" : update.optString("url");
+        String url = update.isNull("url") ? "" : update.optString("url");
+        boolean direct = url.startsWith("https://");
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
                 .setTitle(T.s("Version " + update.optString("name") + " disponible", "Version " + update.optString("name") + " available"))
-                .setMessage(url.isEmpty()
-                        ? T.s("Demande le nouveau fichier à la personne qui t'a donné le jeu, puis installe-le par-dessus. Ton profil et tes réglages sont conservés.",
-                                "Ask the person who gave you the game for the new file, then install it over this one. Your profile and settings are kept.")
-                        : T.s("Télécharge le fichier, puis installe-le par-dessus. Ton profil et tes réglages sont conservés.",
-                                "Download the file, then install it over this one. Your profile and settings are kept."))
+                .setMessage(direct ? T.s("Elle s'installe par-dessus celle-ci. Ton profil et tes réglages sont conservés.",
+                        "It installs over this one. Your profile and settings are kept.")
+                        : T.s("Demande le nouveau fichier à la personne qui t'a donné le jeu, puis installe-le par-dessus. Ton profil et tes réglages sont conservés.",
+                                "Ask the person who gave you the game for the new file, then install it over this one. Your profile and settings are kept."))
                 .setNegativeButton(T.s("Plus tard", "Later"), null);
-        if (url.startsWith("https://")) {
-            dialog.setPositiveButton(T.s("Télécharger", "Download"), (d, which) -> open(new Intent(Intent.ACTION_VIEW, Uri.parse(url))));
+        if (direct) {
+            dialog.setPositiveButton(T.s("Installer", "Install"), (d, which) -> {
+                updater = new Updater(this, url);
+                updater.start();
+            });
         }
         dialog.show();
     }
@@ -456,13 +477,23 @@ public class MainActivity extends Activity {
         int width = getResources().getDisplayMetrics().widthPixels;
         int height = getResources().getDisplayMetrics().heightPixels;
         int size = (int) Math.min(width * 0.82f, height * 0.34f);
-        Ui.Wheel wheel = new Ui.Wheel(this);
+        Wheel wheel = new Wheel(this);
+        wheel.setEvents(new Wheel.Events() {
+            @Override
+            public void click(float strength) {
+                game.effects().click(strength);
+            }
+
+            @Override
+            public void stopped() {
+                game.effects().wheelStopped();
+            }
+        });
         root.addView(wheel, new LinearLayout.LayoutParams(size, size + dp(16)));
         Ui.pop(wheel, 0);
         root.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(18)));
         if (update != null) {
-            TextView notice = Ui.text(this, T.s("Version " + update.optString("name") + " disponible",
-                    "Version " + update.optString("name") + " available"), 16);
+            TextView notice = Ui.text(this, T.s("Installer la version " + update.optString("name"), "Install version " + update.optString("name")), 18);
             notice.setGravity(Gravity.CENTER);
             notice.setMinHeight(dp(48));
             notice.setPadding(dp(16), dp(6), dp(16), dp(8));

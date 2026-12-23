@@ -603,12 +603,12 @@ final class Ui {
         }
     }
 
-    private static void ink(Paint paint) {
+    static void ink(Paint paint) {
         paint.setStyle(Paint.Style.STROKE);
         paint.setColor(INK);
     }
 
-    private static void shape(Canvas canvas, Path path, int color, Paint paint) {
+    static void shape(Canvas canvas, Path path, int color, Paint paint) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(color);
         canvas.drawPath(path, paint);
@@ -616,7 +616,7 @@ final class Ui {
         canvas.drawPath(path, paint);
     }
 
-    private static void disc(Canvas canvas, float x, float y, float r, int color, Paint paint) {
+    static void disc(Canvas canvas, float x, float y, float r, int color, Paint paint) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(color);
         canvas.drawCircle(x, y, r, paint);
@@ -673,88 +673,7 @@ final class Ui {
         }
     }
 
-    /** Roulette full of monsters: turns slowly, and spins when tapped. */
-    static final class Wheel extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final int[] seeds = new int[6];
-        private float angle = 12;
-        private float speed = 10;
-        private long last;
 
-        Wheel(Context context) {
-            super(context);
-            setContentDescription(T.s("Roulette, touche pour la faire tourner", "Roulette, tap to spin it"));
-            Random random = new Random();
-            for (int i = 0; i < seeds.length; i++) seeds[i] = random.nextInt(1 << 20);
-            setOnClickListener(v -> {
-                speed = 700 + random.nextInt(500);
-                invalidate();
-            });
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            long now = SystemClock.uptimeMillis();
-            float elapsed = last == 0 ? 0 : Math.min(50, now - last) / 1000f;
-            last = now;
-            angle = (angle + speed * elapsed) % 360;
-            speed = 10 + (speed - 10) * (float) Math.exp(-elapsed * 1.1f);
-
-            float cx = getWidth() / 2f;
-            float pin = dp(16);
-            float r = Math.min(getWidth(), getHeight() - pin) / 2f - dp(4);
-            float cy = pin + r;
-            float line = dp(3);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(INK);
-            canvas.drawCircle(cx, cy + dp(6), r, paint);
-            canvas.drawCircle(cx, cy, r, paint);
-
-            canvas.save();
-            canvas.rotate(angle, cx, cy);
-            float inner = r - dp(18);
-            for (int i = 0; i < 6; i++) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(PLAYER_COLORS[i]);
-                canvas.drawArc(cx - inner, cy - inner, cx + inner, cy + inner, -120 + i * 60, 60, true, paint);
-                ink(paint);
-                paint.setStrokeWidth(line);
-                canvas.drawArc(cx - inner, cy - inner, cx + inner, cy + inner, -120 + i * 60, 60, true, paint);
-            }
-            for (int i = 0; i < 6; i++) {
-                canvas.save();
-                canvas.rotate(i * 60, cx, cy);
-                monster(canvas, cx, cy - inner * 0.65f, inner * 0.27f, PLAYER_COLORS[(i + 3) % 6], seeds[i], paint, path);
-                canvas.restore();
-            }
-            paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < 18; i++) {
-                double a = Math.toRadians(i * 20);
-                paint.setColor(i % 2 == 0 ? YELLOW : Color.WHITE);
-                canvas.drawCircle(cx + (float) Math.cos(a) * (r - dp(9)), cy + (float) Math.sin(a) * (r - dp(9)), dp(3.5f), paint);
-            }
-            canvas.restore();
-
-            paint.setStrokeWidth(line);
-            disc(canvas, cx, cy, inner * 0.26f, Color.WHITE, paint);
-            disc(canvas, cx, cy, inner * 0.17f, BLUE, paint);
-            disc(canvas, cx, cy, inner * 0.08f, INK, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.WHITE);
-            canvas.drawCircle(cx + inner * 0.08f, cy - inner * 0.08f, inner * 0.035f, paint);
-
-            path.reset();
-            path.moveTo(cx - dp(16), dp(3));
-            path.lineTo(cx + dp(16), dp(3));
-            path.lineTo(cx, dp(38));
-            path.close();
-            paint.setStrokeWidth(line);
-            shape(canvas, path, Color.WHITE, paint);
-
-            if (animated()) postInvalidateOnAnimation();
-        }
-    }
 
     /** Countdown that empties smoothly and changes color near the end. */
     static final class TimerBar extends View {

@@ -102,6 +102,8 @@ final class OnlineGame {
     private final Map<String, List<Ui.Avatar>> avatarsWaiting = new HashMap<>();
 
     private long latency = -1;
+    /** Visit during which the player was told that his phone is silent. */
+    private int silenceTold = -1;
     private String drummed = "";
     private String flashRound = "";
     private long flashUntil;
@@ -176,6 +178,10 @@ final class OnlineGame {
             deleteMyFiles();
             activity.refreshHome();
         });
+    }
+
+    Effects effects() {
+        return effects;
     }
 
     void flushUsage() {
@@ -943,7 +949,7 @@ final class OnlineGame {
 
     private void addBottomActions(LinearLayout layout, JSONObject state) {
         if (state != null && state.optBoolean("is_host")) {
-            Button pause = activity.quietButton(T.s("Mettre en pause", "Pause the game"));
+            Button pause = new Ui.StickerButton(activity, T.s("Mettre en pause", "Pause the game"), Ui.BLUE);
             pause.setOnClickListener(v -> setPaused(true));
             layout.addView(pause);
         }
@@ -1133,6 +1139,9 @@ final class OnlineGame {
         updateUploadViews();
         activity.setScreen(layout, Ui.GREEN);
         effects.startMusic();
+        String silence = effects.silence();
+        if (silence != null && silenceTold != session) toast(silence);
+        silenceTold = session;
     }
 
     private void updateUploadViews() {
@@ -1354,6 +1363,17 @@ final class OnlineGame {
         header.addView(number);
         timerView = new Ui.TimerBar(activity);
         header.addView(timerView, new LinearLayout.LayoutParams(0, activity.dp(34), 1));
+        if (state.optBoolean("is_host")) {
+            TextView pause = Ui.title(activity, "Pause", 17);
+            pause.setGravity(Gravity.CENTER);
+            pause.setPadding(activity.dp(14), 0, activity.dp(14), activity.dp(4));
+            Ui.sticker(pause, Ui.BLUE, 16, 4);
+            pause.setContentDescription(T.s("Mettre en pause", "Pause the game"));
+            pause.setOnClickListener(v -> setPaused(true));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, activity.dp(48));
+            params.leftMargin = activity.dp(10);
+            header.addView(pause, params);
+        }
         layout.addView(header);
         addQuality(layout);
         TextView question = centered(answered ? T.s("C'est noté !", "Got it!")
@@ -1372,7 +1392,7 @@ final class OnlineGame {
         } else {
             addAnswers(layout, state, round, question);
         }
-        addBottomActions(layout, state);
+        addBottomActions(layout, null);
         activity.setScreen(layout, Ui.PINK);
     }
 
@@ -1796,6 +1816,23 @@ final class OnlineGame {
             case "suspect": return new String[]{T.s("Suspect n° 1", "Prime suspect"), T.s("Accusé pour tout et n'importe quoi", "Blamed for everything")};
             case "detective": return new String[]{T.s("Le détective", "The detective"), T.s("Le plus de bonnes réponses", "The most right answers")};
             case "lost": return new String[]{T.s("Complètement perdu", "Completely lost"), T.s("Connaît-il vraiment ses amis ?", "Do they really know their friends?")};
+            case "perfect": return new String[]{T.s("Sans faute", "Flawless"), T.s("Pas une seule erreur", "Not a single mistake")};
+            case "comeback": return new String[]{T.s("La remontada", "The comeback"), T.s("Au fond à mi-partie, bien mieux à la fin", "Behind at half-time, far better at the end")};
+            case "finisher": return new String[]{T.s("Nerfs d'acier", "Nerves of steel"), T.s("A trouvé la toute dernière photo", "Got the very last photo right")};
+            case "unlucky": return new String[]{T.s("Si près…", "So close…"), T.s("À un cheveu de la victoire", "A hair away from winning")};
+            case "lightning": return new String[]{T.s("L'éclair", "Lightning"), T.s("Le premier à trouver, encore et encore", "First to find out, again and again")};
+            case "chameleon": return new String[]{T.s("Le caméléon", "The chameleon"), T.s("Plusieurs photos que personne n'a reconnues", "Several photos nobody recognised")};
+            case "transparent": return new String[]{T.s("Le livre ouvert", "The open book"), T.s("Grillé par tout le monde, à chaque fois", "Caught by everyone, every time")};
+            case "angel": return new String[]{T.s("L'ange", "The angel"), T.s("Jamais accusé à tort, pas une fois", "Never wrongly blamed, not once")};
+            case "mirror": return new String[]{T.s("Le narcissique", "The narcissist"), T.s("S'accuse lui-même, même innocent", "Blames themselves, even when innocent")};
+            case "obsessed": return new String[]{T.s("L'obsédé", "The obsessed"), T.s("Accuse presque toujours la même personne", "Almost always blames the same person")};
+            case "sleeper": return new String[]{T.s("La marmotte", "The sleeper"), T.s("S'est endormi pendant plusieurs manches", "Slept through several rounds")};
+            case "sloth": return new String[]{T.s("Le paresseux", "The sloth"), T.s("Répond toujours à la dernière seconde", "Always answers at the last second")};
+            case "trigger": return new String[]{T.s("Gâchette facile", "Trigger-happy"), T.s("Très rapide, et très souvent à côté", "Very fast, and very often wrong")};
+            case "cold": return new String[]{T.s("Série noire", "Losing streak"), T.s("La plus longue suite d'erreurs", "The longest run of mistakes")};
+            case "zero": return new String[]{T.s("Zéro pointé", "Big fat zero"), T.s("Aucune bonne réponse, il faut le faire", "Not one right answer, that takes talent")};
+            case "eye": return new String[]{T.s("Œil de lynx", "Eagle eye"), T.s("Redoutable dans les manches spéciales", "Unbeatable in special rounds")};
+            case "stalker": return new String[]{T.s("Le stalker", "The stalker"), T.s("Reconnaît les photos de tout le monde", "Recognises everyone's photos")};
             default: return new String[]{T.s("Le touriste", "The tourist"), T.s("Était là pour l'ambiance", "Was there for the mood")};
         }
     }
@@ -1806,7 +1843,9 @@ final class OnlineGame {
         for (int i = 0; i < players.length(); i++) {
             JSONObject player = players.optJSONObject(i);
             if (player.isNull("title")) continue;
-            String[] title = title(player.optString("title"));
+            JSONArray titles = player.optJSONArray("titles");
+            if (titles == null || titles.length() == 0) titles = new JSONArray().put(player.optString("title"));
+            String[] title = title(titles.optString(0));
             LinearLayout row = new LinearLayout(activity);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, activity.dp(5), 0, activity.dp(5));
@@ -1816,6 +1855,11 @@ final class OnlineGame {
             texts.setPadding(activity.dp(10), 0, 0, 0);
             texts.addView(Ui.title(activity, nameOf(players, player.optString("id")) + T.s(" : ", ": ") + title[0], 18));
             texts.addView(Ui.text(activity, title[1], 15));
+            for (int j = 1; j < titles.length(); j++) {
+                String[] extra = title(titles.optString(j));
+                texts.addView(Ui.title(activity, T.s("Et aussi : ", "Also: ") + extra[0], 16));
+                texts.addView(Ui.text(activity, extra[1], 15));
+            }
             row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
             card.addView(row);
         }
