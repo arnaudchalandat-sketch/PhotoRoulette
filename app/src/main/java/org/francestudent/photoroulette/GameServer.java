@@ -27,12 +27,18 @@ final class GameServer {
     }
 
     static JSONObject request(String method, String path, String token, JSONObject body) throws Exception {
+        return request(method, path, token, body == null ? null : body.toString(), new String[0]);
+    }
+
+    /** headers: names and values in turn. */
+    static JSONObject request(String method, String path, String token, String body, String... headers) throws Exception {
         HttpURLConnection connection = open(method, path, token);
+        for (int i = 0; i < headers.length; i += 2) connection.setRequestProperty(headers[i], headers[i + 1]);
         if (body != null) {
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setDoOutput(true);
             try (OutputStream output = connection.getOutputStream()) {
-                output.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                output.write(body.getBytes(StandardCharsets.UTF_8));
             }
         }
         return new JSONObject(new String(receive(connection, 0), StandardCharsets.UTF_8));

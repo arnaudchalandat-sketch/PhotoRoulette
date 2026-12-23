@@ -29,7 +29,7 @@ import java.util.Random;
 /** Visual vocabulary of the game: sticker shapes, monsters, roulette wheel, timer and confetti. */
 final class Ui {
     static final int INK = 0xFF1E1240;
-    static final int PAPER = 0xFFFFF9EC;
+    static final int LIGHT = 0xFFFFF9EC;
     static final int YELLOW = 0xFFFFD02E;
     static final int PINK = 0xFFFF76B1;
     static final int BLUE = 0xFF62C6FF;
@@ -37,6 +37,13 @@ final class Ui {
     static final int ORANGE = 0xFFFF9152;
     static final int LILAC = 0xFFBBA1FF;
     static final int[] PLAYER_COLORS = {PINK, BLUE, YELLOW, GREEN, ORANGE, LILAC};
+
+    /** Surfaces and texts change with the dark theme. Outlines, colours and monsters do not. */
+    static int PAPER = LIGHT;
+    static int FIELD = Color.WHITE;
+    static int TEXT = INK;
+    static int HINT = 0xFF756C8C;
+    private static boolean darkTheme;
 
     private static float density = 1;
     private static Typeface display;
@@ -49,6 +56,11 @@ final class Ui {
         density = context.getResources().getDisplayMetrics().density;
         display = context.getResources().getFont(R.font.lilita_one);
         body = context.getResources().getFont(R.font.fredoka);
+        darkTheme = Settings.on(Settings.DARK);
+        PAPER = darkTheme ? 0xFF3B2C68 : LIGHT;
+        FIELD = darkTheme ? 0xFF55438A : Color.WHITE;
+        TEXT = darkTheme ? LIGHT : INK;
+        HINT = darkTheme ? 0xFFBDB2DC : 0xFF756C8C;
     }
 
     static int dp(float value) {
@@ -57,6 +69,25 @@ final class Ui {
 
     static int playerColor(int index) {
         return PLAYER_COLORS[index % PLAYER_COLORS.length];
+    }
+
+    static int background(int color) {
+        return darkTheme ? mix(color, 0xFF150C30, 0.78f) : color;
+    }
+
+    /** Colour of a text written on this surface. */
+    static int on(int surface) {
+        return surface == PAPER || surface == FIELD ? TEXT : INK;
+    }
+
+    static void sticker(TextView view, int color, float radius, float edge) {
+        view.setBackground(new Sticker(color, radius, edge));
+        view.setTextColor(on(color));
+    }
+
+    /** Tells the players apart without any colour. */
+    static String symbol(int index) {
+        return new String[]{"●", "▲", "■", "◆", "★", "✚", "♥", "♣", "♠", "✦"}[index % 10];
     }
 
     private static int mix(int from, int to, float amount) {
@@ -69,14 +100,14 @@ final class Ui {
     static void styleDisplay(TextView view, float size) {
         view.setTypeface(display);
         view.setTextSize(size * Settings.textScale());
-        view.setTextColor(INK);
+        view.setTextColor(TEXT);
     }
 
     static void styleBody(TextView view, float size) {
         view.setTypeface(body);
         view.setFontVariationSettings("'wght' 500");
         view.setTextSize(size * Settings.textScale());
-        view.setTextColor(INK);
+        view.setTextColor(TEXT);
     }
 
     static TextView title(Context context, String text, float size) {
@@ -183,7 +214,7 @@ final class Ui {
 
         Sunburst(int color) {
             this.color = color;
-            paint.setColor(mix(color, Color.WHITE, 0.2f));
+            paint.setColor(mix(color, Color.WHITE, darkTheme ? 0.07f : 0.2f));
         }
 
         @Override
@@ -230,7 +261,7 @@ final class Ui {
             setMinHeight(dp(62));
             setMinimumHeight(dp(62));
             setPadding(dp(16), dp(8), dp(16), dp(14));
-            setBackground(new Sticker(color, 20, 6));
+            sticker(this, color, 20, 6);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             params.setMargins(0, dp(6), 0, dp(6));
             setLayoutParams(params);
@@ -251,10 +282,13 @@ final class Ui {
 
     /** Clickable tile showing a monster and the nickname of a player. */
     static final class AnswerTile extends LinearLayout {
+        private final TextView label;
+
         @Override
         public void setSelected(boolean selected) {
             super.setSelected(selected);
             setBackground(new Sticker(selected ? YELLOW : PAPER, 20, 6));
+            label.setTextColor(on(selected ? YELLOW : PAPER));
         }
 
         AnswerTile(Context context, String name, Avatar avatar) {
@@ -266,7 +300,7 @@ final class Ui {
             setClickable(true);
             setFocusable(true);
             addView(avatar, new LayoutParams(dp(46), dp(46)));
-            TextView label = title(context, name, 18);
+            label = title(context, name, 18);
             label.setMaxLines(2);
             label.setPadding(dp(8), 0, 0, 0);
             addView(label, new LayoutParams(0, -2, 1));
@@ -285,7 +319,9 @@ final class Ui {
         }
     }
 
-    static final int MONSTERS = 20;
+    static final int MONSTERS = 32;
+    /** From this one on, the monsters wear something. */
+    private static final int DRESSED = 20;
 
     static int randomMonster() {
         return new Random().nextInt(MONSTERS);
@@ -319,11 +355,11 @@ final class Ui {
             setBaselineAligned(false);
             setPadding(0, dp(2), 0, dp(12));
             if (stepper) {
-                addStep(context, "−", "Moins", -1);
+                addStep(context, "−", T.s("Moins", "Less"), -1);
                 counter = title(context, "", 34);
                 counter.setGravity(Gravity.CENTER);
                 addView(counter, new LayoutParams(0, dp(60), 1));
-                addStep(context, "+", "Plus", 1);
+                addStep(context, "+", T.s("Plus", "More"), 1);
             }
             for (int i = 0; i < pills.length; i++) {
                 final int position = i;
@@ -357,8 +393,10 @@ final class Ui {
             return selected;
         }
 
-        String getSelectedItem() {
-            return values[selected];
+        /** Nothing chosen, for shortcuts. */
+        void clear() {
+            selected = -1;
+            refresh();
         }
 
         void setSelection(int position) {
@@ -371,7 +409,7 @@ final class Ui {
             if (counter != null) counter.setText(values[selected]);
             for (int i = 0; i < pills.length; i++) {
                 pills[i].setSelected(i == selected);
-                pills[i].setBackground(new Sticker(i == selected ? PINK : PAPER, 14, 0));
+                sticker(pills[i], i == selected ? PINK : PAPER, 14, 0);
             }
         }
     }
@@ -409,6 +447,7 @@ final class Ui {
             float cy = getHeight() / 2f;
             if (photo == null) {
                 monster(canvas, cx, cy, radius, playerColor(monster), monsterSeed(monster), paint, path);
+                if (monster >= DRESSED) dress(canvas, cx, cy, radius, monster % 4, paint, path);
                 return;
             }
             float inner = radius * 0.94f;
@@ -516,6 +555,54 @@ final class Ui {
         }
     }
 
+    /** 0: crown, 1: glasses, 2: party hat, 3: bow tie. */
+    private static void dress(Canvas canvas, float cx, float cy, float r, int kind, Paint paint, Path path) {
+        path.reset();
+        paint.setStrokeWidth(r * 0.08f);
+        float top = cy - r * 0.5f;
+        if (kind == 0) {
+            path.moveTo(cx - r * 0.42f, top + r * 0.06f);
+            path.lineTo(cx - r * 0.48f, top - r * 0.38f);
+            path.lineTo(cx - r * 0.2f, top - r * 0.16f);
+            path.lineTo(cx, top - r * 0.46f);
+            path.lineTo(cx + r * 0.2f, top - r * 0.16f);
+            path.lineTo(cx + r * 0.48f, top - r * 0.38f);
+            path.lineTo(cx + r * 0.42f, top + r * 0.06f);
+            path.close();
+            shape(canvas, path, YELLOW, paint);
+        } else if (kind == 1) {
+            float y = cy - r * 0.04f;
+            for (int side = -1; side <= 1; side += 2) {
+                path.addRoundRect(cx + side * r * 0.32f - r * 0.27f, y - r * 0.2f, cx + side * r * 0.32f + r * 0.27f, y + r * 0.2f,
+                        r * 0.1f, r * 0.1f, Path.Direction.CW);
+            }
+            shape(canvas, path, INK, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            canvas.drawCircle(cx - r * 0.42f, y - r * 0.07f, r * 0.05f, paint);
+            canvas.drawCircle(cx + r * 0.22f, y - r * 0.07f, r * 0.05f, paint);
+        } else if (kind == 2) {
+            path.moveTo(cx - r * 0.32f, top + r * 0.06f);
+            path.lineTo(cx + r * 0.05f, top - r * 0.46f);
+            path.lineTo(cx + r * 0.36f, top + r * 0.02f);
+            path.close();
+            shape(canvas, path, LILAC, paint);
+            disc(canvas, cx + r * 0.05f, top - r * 0.4f, r * 0.1f, Color.WHITE, paint);
+        } else {
+            float y = cy + r * 0.82f;
+            path.moveTo(cx, y);
+            path.lineTo(cx - r * 0.36f, y - r * 0.18f);
+            path.lineTo(cx - r * 0.36f, y + r * 0.16f);
+            path.close();
+            path.moveTo(cx, y);
+            path.lineTo(cx + r * 0.36f, y - r * 0.18f);
+            path.lineTo(cx + r * 0.36f, y + r * 0.16f);
+            path.close();
+            shape(canvas, path, 0xFFFF5470, paint);
+            disc(canvas, cx, y, r * 0.09f, Color.WHITE, paint);
+        }
+    }
+
     private static void ink(Paint paint) {
         paint.setStyle(Paint.Style.STROKE);
         paint.setColor(INK);
@@ -597,7 +684,7 @@ final class Ui {
 
         Wheel(Context context) {
             super(context);
-            setContentDescription("Roulette, touche pour la faire tourner");
+            setContentDescription(T.s("Roulette, touche pour la faire tourner", "Roulette, tap to spin it"));
             Random random = new Random();
             for (int i = 0; i < seeds.length; i++) seeds[i] = random.nextInt(1 << 20);
             setOnClickListener(v -> {
@@ -678,7 +765,7 @@ final class Ui {
 
         TimerBar(Context context) {
             super(context);
-            setContentDescription("Temps restant");
+            setContentDescription(T.s("Temps restant", "Time left"));
         }
 
         void set(long deadline, long total) {
@@ -694,7 +781,7 @@ final class Ui {
             float half = dp(1.5f);
             float r = getHeight() / 2f;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(PAPER);
+            paint.setColor(LIGHT);
             canvas.drawRoundRect(half, half, getWidth() - half, getHeight() - half, r, r, paint);
             clip.reset();
             clip.addRoundRect(half, half, getWidth() - half, getHeight() - half, r, r, Path.Direction.CW);
@@ -712,6 +799,49 @@ final class Ui {
             paint.setTextSize(getHeight() * 0.58f);
             canvas.drawText((remaining + 999) / 1000 + " s", getWidth() / 2f, getHeight() * 0.71f, paint);
             if (remaining > 0) postInvalidateDelayed(animated() ? 33 : 250);
+        }
+    }
+
+    /** Emoji sent by a player: rises, then fades. Drawn above the screen without catching touches. */
+    static void fly(android.app.Activity activity, String emoji, String name) {
+        TextView view = text(activity, emoji + " " + name, 20);
+        sticker(view, YELLOW, 16, 0);
+        view.setPadding(dp(12), dp(6), dp(14), dp(6));
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+        int width = activity.getResources().getDisplayMetrics().widthPixels;
+        params.setMargins(dp(16) + new Random().nextInt(Math.max(1, width - dp(230))), 0, 0, dp(110));
+        activity.addContentView(view, params);
+        Runnable remove = () -> {
+            if (view.getParent() != null) ((android.view.ViewGroup) view.getParent()).removeView(view);
+        };
+        if (animated()) view.animate().translationY(-dp(320)).alpha(0).setStartDelay(250).setDuration(1900).withEndAction(remove).start();
+        else view.postDelayed(remove, 1800);
+    }
+
+    /** QR code on a light card, whatever the theme: phones read it better. */
+    static final class Code extends View {
+        private final boolean[][] modules;
+        private final Paint paint = new Paint();
+
+        Code(Context context, String text) {
+            super(context);
+            modules = Qr.encode(text);
+            setContentDescription(T.s("QR code de l'invitation", "QR code of the invitation"));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawColor(Color.WHITE);
+            paint.setColor(INK);
+            int cell = Math.min(getWidth(), getHeight()) / (modules.length + 8);
+            int left = (getWidth() - cell * modules.length) / 2;
+            int top = (getHeight() - cell * modules.length) / 2;
+            for (int y = 0; y < modules.length; y++) {
+                for (int x = 0; x < modules.length; x++) {
+                    if (modules[y][x]) canvas.drawRect(left + x * cell, top + y * cell, left + (x + 1) * cell, top + (y + 1) * cell, paint);
+                }
+            }
         }
     }
 

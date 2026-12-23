@@ -35,6 +35,12 @@ final class Link {
 
         void onLost();
 
+        /** Reaction, nudge, capture or message of the owner: it does not change the game. */
+        void onEvent(JSONObject event);
+
+        /** Round trip to the server, in ms. */
+        void onLatency(long latency);
+
         /** The server does not want this player any more: no new attempt. */
         void onClosed(String reason);
     }
@@ -62,6 +68,7 @@ final class Link {
     private volatile boolean active = true;
     private volatile Socket socket;
     private volatile OutputStream output;
+    private volatile long pingAt;
     private long retryDelay = 1000;
 
     Link(String code, String token, Listener listener) {
@@ -74,11 +81,16 @@ final class Link {
         thread.start();
         heartbeat.scheduleWithFixedDelay(() -> {
             try {
-                if (output != null) send(TEXT, "ping".getBytes(StandardCharsets.UTF_8));
+                if (output != null) ping();
             } catch (IOException lost) {
                 drop();
             }
         }, 20, 20, TimeUnit.SECONDS);
+    }
+
+    private void ping() throws IOException {
+        pingAt = android.os.SystemClock.elapsedRealtime();
+        send(TEXT, "ping".getBytes(StandardCharsets.UTF_8));
     }
 
     /** Runs an action on the server and waits for its answer. Never on the main thread. */
@@ -222,6 +234,7 @@ final class Link {
     /** Reads until the end of the connection. Returns the reason when the server excludes this player. */
     private String read(DataInputStream input) throws Exception {
         ByteArrayOutputStream message = new ByteArrayOutputStream();
+        ping();
         while (true) {
             int first = input.readUnsignedByte();
             long length = input.readUnsignedByte() & 0x7F;
@@ -242,12 +255,17 @@ final class Link {
             if ((first & 0x80) == 0) continue;
             String text = new String(message.toByteArray(), StandardCharsets.UTF_8);
             message.reset();
-            if (text.equals("pong")) continue;
+            if (text.equals("pong")) {
+                listener.onLatency(android.os.SystemClock.elapsedRealtime() - pingAt);
+                continue;
+            }
             JSONObject json = new JSONObject(text);
             if (json.has("closed")) return json.getString("closed");
             if (json.has("state")) {
                 retryDelay = 1000;
                 listener.onState(json.getJSONObject("state"));
+            } else if (!json.has("n")) {
+                listener.onEvent(json);
             } else {
                 CompletableFuture<JSONObject> call = calls.get(json.optInt("n"));
                 if (call != null) call.complete(json);

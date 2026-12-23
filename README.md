@@ -3,28 +3,34 @@
 [![Une roulette pleine de monstres à côté du logo Photo Roulette](docs/partage.png)](https://arnaudchalandat-sketch.github.io/PhotoRoulette/)
 
 Le jeu Android entre potes : chacun met des photos de sa galerie en jeu, une sort au hasard, et il faut deviner à qui elle est. Plus tu réponds vite, plus tu marques.
-
 **[Télécharger l'APK](https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk)** · [Site du jeu](https://arnaudchalandat-sketch.github.io/PhotoRoulette/) · [Toutes les versions](https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases)
 
 Android 8 ou plus. Gratuit, sans pub, sans compte et sans service Google.
 
 ## Le jeu
 
-- De 2 à 10 joueurs, chacun sur son téléphone, avec un code de partie à 6 caractères
+- De 2 à 10 joueurs, chacun sur son téléphone, avec un code à 6 caractères, un lien ou un QR code
 - De 3 à 20 photos jouées par joueur, tirées en secret parmi une quinzaine de photos proposées ; les autres ne quittent pas le téléphone. Le chef peut désactiver cette surprise
-- Temps de réponse, pause entre les manches et captures d'écran réglés par le chef
+- Quatre ambiances prêtes (Classique, Rapide, Chaos, Simple) ou des règles sur mesure, modifiables dans le salon
+- Manches spéciales : photo floue, zoomée, en noir et blanc ou visible 2 secondes
+- Bonus de rapidité, de série et de photo introuvable, dernière manche doublée, départage, titres de fin
+- Deux équipes, réactions, votes affichés, pause, rôle de chef à passer
+- Vidéos de 15 secondes au plus, si le chef les accepte (4K et HDR refusées)
+- Groupes d'amis qui gardent le même salon, statistiques sur le téléphone
 - Retour dans la partie après une coupure, et bouton Rejouer à la fin
 - Avatars monstres ou photo de profil
-- Mode économie de données, texte plus grand et animations réduites
+- Français et anglais, thème sombre, symboles pour daltoniens, texte plus grand, animations réduites, économie de données
 
 ## Vie privée
 
-Les photos sont chiffrées sur le téléphone avant l'envoi (AES-256-GCM). La clé de la partie passe d'un téléphone à l'autre par un échange ECDH P-256 : le serveur ne transporte que des données chiffrées. Les photos sont supprimées à la fin de la partie, ou après 5 minutes sans joueur. La position GPS, la date et le modèle du téléphone sont retirés avant l'envoi.
+Les photos et vidéos sont chiffrées sur le téléphone avant l'envoi (AES-256-GCM). La clé de la partie passe d'un téléphone à l'autre par un échange ECDH P-256 : le serveur ne transporte que des données chiffrées. Les photos sont supprimées à la fin de la partie, ou après 5 minutes sans joueur. La position GPS, la date et le modèle du téléphone sont retirés avant l'envoi.
 
 Les limites, pour être honnête :
 
 - Le serveur transmet les clés publiques et les joueurs ne les comparent pas entre eux. Un serveur modifié par un attaquant pourrait donc s'intercaler dans l'échange.
 - Pendant la partie, le serveur connaît les pseudos, les scores et les horaires. Une empreinte de l'adresse IP reste en mémoire pour limiter le nombre de parties créées par heure.
+- Si le chef autorise les captures d'écran, les joueurs ne sont prévenus d'une capture que sur Android 14 ou plus.
+- En cas d'erreur du serveur, il garde le nom technique de l'erreur, sans contenu ni joueur.
 - Rien n'empêche un joueur de photographier son écran avec un autre appareil.
 - Ce code n'a pas été audité par un tiers.
 
@@ -64,7 +70,7 @@ npm test       # parties complètes sur un serveur local
 npx wrangler deploy   # mise en ligne sur ton compte Cloudflare
 ```
 
-Le secret facultatif `OWNER_HASH` (SHA-256 de la clé du propriétaire) ouvre la route `/admin`.
+Le secret facultatif `OWNER_HASH` (SHA-256 de la clé du propriétaire) ouvre la route `/admin`. Le premier téléphone qui s'en sert est le seul accepté ensuite ; changer la clé annule ce lien.
 
 ## Publier une version
 

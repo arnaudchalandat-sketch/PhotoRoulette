@@ -22,6 +22,13 @@ const STORAGE_BYTES = 5_000_000_000;
 const STOP_AT = 0.9;
 const GAMES_PER_HOUR_AND_ADDRESS = 30;
 
+const COUNTDOWN = 3500;
+const INTRO = 3 * SECOND;
+const FASTEST_BONUS = 20;
+const GHOST_BONUS = 50;
+const MODES = ['blur', 'zoom', 'bw', 'flash'];
+const REACTIONS = 8;
+
 const json = (data, status = 200) => Response.json(data, { status });
 const fail = (status, error) => json({ error }, status);
 const need = (condition, error) => { if (!condition) throw new Error(error); };
@@ -33,6 +40,48 @@ async function sha256(text) {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+const random = max => crypto.getRandomValues(new Uint32Array(1))[0] % max;
+
+/** Rules that the host may still change in the lobby. Anything missing is off, as in the older apps. */
+function readRules(body) {
+  need(isInt(body.response_seconds, 5, 120) && isInt(body.next_delay_seconds, 0, 30), 'invalid_rules');
+  need(['automatic', 'host_controlled', 'all_confirm'].includes(body.progression), 'invalid_rules');
+  const special = body.special ?? 'never';
+  const modes = body.modes ?? [];
+  const name = body.name ?? '';
+  need(['never', 'sometimes', 'always'].includes(special) && Array.isArray(modes) && modes.length <= MODES.length
+    && modes.every(mode => MODES.includes(mode)) && typeof name === 'string' && name.length <= 24, 'invalid_rules');
+  return {
+    response_seconds: body.response_seconds, next_delay_seconds: body.next_delay_seconds, progression: body.progression,
+    screenshots_allowed: body.screenshots_allowed === true, countdown: body.countdown === true,
+    bonuses: body.bonuses === true, finale: body.finale === true, tiebreak: body.tiebreak === true,
+    teams: body.teams === true, special, modes: [...new Set(modes)], name: name.trim(),
+  };
+}
+
+const newStats = () => ({ right: 0, wrong: 0, fooled: 0, accused: 0, spent: 0, streak: 0 });
+
+/** The owner signs with a key that never leaves his phone: a leaked admin key is not enough. */
+async function signed(key, sign, text) {
+  const bytes = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
+  const der = bytes(sign);
+  const raw = new Uint8Array(64);
+  // DER sequence of two integers, as produced by Android, to 32 + 32 bytes.
+  let at = 2;
+  for (const end of [32, 64]) {
+    const part = der.subarray(at + 2, at + 2 + der[at + 1]);
+    const number = part.length > 32 ? part.subarray(part.length - 32) : part;
+    raw.set(number, end - number.length);
+    at += 2 + part.length;
+  }
+  const curve = { name: 'ECDSA', namedCurve: 'P-256' };
+  const imported = await crypto.subtle.importKey('spki', bytes(key), curve, false, ['verify']);
+  return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, imported, raw, new TextEncoder().encode(text));
+}
+
+/** Message of the owner, read at most once a minute. */
+let notice = { text: '', id: 0, readAt: 0 };
+
 const bearer = request => (request.headers.get('Authorization') ?? '').replace(/^Bearer /, '');
 
 export default {
@@ -41,13 +90,23 @@ export default {
     const stats = env.STATS.get(env.STATS.idFromName('stats'));
     if (path === '/admin') {
       if (!env.OWNER_HASH || await sha256(bearer(request)) !== env.OWNER_HASH) return fail(403, 'owner_required');
-      const order = request.method === 'POST' ? await request.json() : {};
+      const body = await request.text();
+      const refusal = await stats.checkDevice(env.OWNER_HASH, request.headers.get('X-Device'), request.headers.get('X-Time'),
+        request.headers.get('X-Sign'), request.method, await sha256(body));
+      if (refusal) return fail(403, refusal);
+      const order = request.method === 'POST' ? JSON.parse(body) : {};
+      if (typeof order.message === 'string') {
+        await stats.setMessage(order.message.trim().slice(0, 200));
+        notice.readAt = 0;
+      }
       if (typeof order.paused === 'boolean') await stats.setPaused(order.paused);
       const purged = order.purge === true ? await stats.purge() : undefined;
       return json({ ...await stats.summary(), purged });
     }
     if (path === '/version') {
-      return json({ code: env.LATEST_CODE, name: env.LATEST_NAME, url: env.DOWNLOAD_URL || null });
+      if (Date.now() - notice.readAt > MINUTE) notice = { ...await stats.message(), readAt: Date.now() };
+      return json({ code: env.LATEST_CODE, name: env.LATEST_NAME, url: env.DOWNLOAD_URL || null,
+        notice: notice.text || null, notice_id: notice.id });
     }
     const route = ROUTE.exec(path);
     if (!route) return fail(404, 'not_found');
@@ -69,6 +128,7 @@ export class Room extends DurableObject {
     this.game = null;
     this.requests = 0;
     this.messages = 0;
+    this.lastCalls = new Map();
     // An unknown code must not write anything.
     const exists = this.sql.exec("select 1 from sqlite_master where name = 'game'").toArray().length;
     if (exists) {
@@ -107,24 +167,30 @@ export class Room extends DurableObject {
       if (!length || length > MAX_BLOB_BYTES) return fail(413, 'photo_too_large');
       return this.saveBlob(blob, me, await request.arrayBuffer());
     } catch (error) {
+      this.fault(error);
       return fail(error.message === 'game_not_found' ? 404 : 400, error.message);
     }
   }
 
+  /** Expected refusals are plain codes. The rest is a bug, kept for the owner without any content of the game. */
+  fault(error) {
+    if (/^[a-z_]+$/.test(error.message)) return;
+    const text = error instanceof SyntaxError ? 'SyntaxError' : `${error.name}: ${error.message}`;
+    this.ctx.waitUntil(this.env.STATS.get(this.env.STATS.idFromName('stats')).fault(text.slice(0, 200)).catch(() => {}));
+  }
+
   async create(code, hash, body) {
+    if (this.isOver()) this.game = null;
     if (this.game) return fail(409, 'code_taken');
-    need(isInt(body.media_count, 3, 20) && isInt(body.response_seconds, 5, 120)
-      && isInt(body.next_delay_seconds, 0, 30) && isInt(body.pool_count ?? 0, 0, 60), 'invalid_rules');
-    need(['automatic', 'host_controlled', 'all_confirm'].includes(body.progression), 'invalid_rules');
+    need(isInt(body.media_count, 3, 20) && isInt(body.pool_count ?? 0, 0, 60), 'invalid_rules');
+    const rules = readRules(body);
     this.sql.exec(`
       create table if not exists game (id integer primary key, data text not null);
       create table if not exists blobs (id text primary key, player text not null, size integer not null);
       create table if not exists chunks (blob text not null, position integer not null, data blob not null, primary key (blob, position));
-    `);
+      `);
     this.game = {
-      code, status: 'waiting', media_count: body.media_count, response_seconds: body.response_seconds,
-      next_delay_seconds: body.next_delay_seconds, progression: body.progression,
-      screenshots_allowed: body.screenshots_allowed === true,
+      code, status: 'waiting', media_count: body.media_count, ...rules, videos: body.videos === true,
       // Photos offered by each player: his phone draws among them and only sends media_count of them.
       pool_count: body.pool_count ?? 0,
       players: [], media: [], round: null, emptySince: Date.now(), closeAt: null,
@@ -147,9 +213,15 @@ export class Room extends DurableObject {
     const player = {
       id: crypto.randomUUID(), hash, nickname, avatar: 'monster:0', publicKey: body.public_key,
       hasKey: false, gameKey: null, status: 'connected', score: 0, awaySince: Date.now(),
+      team: this.smallerTeam(), streak: 0, stats: newStats(), title: null,
     };
     this.game.players.push(player);
     return player;
+  }
+
+  smallerTeam() {
+    const second = this.active().filter(player => player.team === 1).length;
+    return second < this.active().length - second ? 1 : 0;
   }
 
   nickname(body, hash) {
@@ -160,7 +232,13 @@ export class Room extends DurableObject {
     return nickname;
   }
 
+  /** A group of friends uses the same code again: its previous ranking gives way once everybody has left. */
+  isOver() {
+    return this.game?.status === 'finished' && !this.ctx.getWebSockets().some(socket => socket.readyState === WebSocket.OPEN);
+  }
+
   async join(hash, body) {
+    need(!this.isOver(), 'game_not_found');
     const game = this.game;
     let me = game.players.find(player => player.hash === hash);
     need(me?.status !== 'kicked', 'player_kicked');
@@ -184,7 +262,8 @@ export class Room extends DurableObject {
     }
     me.awaySince = Date.now();
     await this.changed();
-    return json({ player: me.id, status: game.status, mode: 'photos', media_count: game.media_count, pool_count: game.pool_count ?? 0 });
+    return json({ player: me.id, status: game.status, mode: 'photos', media_count: game.media_count,
+      pool_count: game.pool_count ?? 0, tiebreak: game.tiebreak === true, videos: game.videos === true });
   }
 
   // ---- Encrypted photos
@@ -197,7 +276,7 @@ export class Room extends DurableObject {
     const usage = this.sql.exec(
       'select coalesce(sum(size), 0) as bytes, coalesce(sum(player = ?), 0) as mine from blobs', me.id).one();
     // Each photo has a light twin, and may be sent again after a failure; plus the avatar.
-    need(usage.mine < this.game.media_count * 4 + 2, 'too_many_photos');
+    need(usage.mine < (this.game.media_count + 1) * 4 + 2, 'too_many_photos');
     need(usage.bytes + body.byteLength <= MAX_GAME_BYTES, 'game_storage_full');
     this.ctx.storage.transactionSync(() => {
       this.sql.exec('insert into blobs values (?, ?, ?)', id, me.id, body.byteLength);
@@ -246,19 +325,21 @@ export class Room extends DurableObject {
   async webSocketMessage(socket, message) {
     this.messages++;
     let call;
+    let quiet;
     try {
       need(typeof message === 'string' && message.length < 5000, 'invalid_message');
       call = JSON.parse(message);
       const me = this.game?.players.find(player => player.id === socket.deserializeAttachment().player);
       need(me && this.isActive(me), 'player_not_found');
       need(Object.hasOwn(ACTIONS, call.do), 'unknown_action');
-      await ACTIONS[call.do](this, me, call);
+      quiet = await ACTIONS[call.do](this, me, call) === QUIET;
       socket.send(JSON.stringify({ n: call.n, ok: true }));
     } catch (error) {
+      this.fault(error);
       socket.send(JSON.stringify({ n: call?.n, error: error.message }));
       return;
     }
-    await this.changed();
+    if (!quiet) await this.changed();
   }
 
   async webSocketClose(socket) {
@@ -282,6 +363,24 @@ export class Room extends DurableObject {
     return this.ctx.getWebSockets(player.id).filter(socket => socket.readyState === WebSocket.OPEN);
   }
 
+  tell(message, players = this.active()) {
+    const text = JSON.stringify(message);
+    for (const player of players) for (const socket of this.sockets(player)) socket.send(text);
+  }
+
+  /** True when the same call was made less than delay ms ago. */
+  tooSoon(key, delay) {
+    const now = Date.now();
+    if (now - (this.lastCalls.get(key) ?? 0) < delay) return true;
+    this.lastCalls.set(key, now);
+    return false;
+  }
+
+  /** Message of the owner of the server. */
+  async notice(text) {
+    if (this.game) this.tell({ notice: text });
+  }
+
   // ---- Rules
 
   isActive(player) {
@@ -299,23 +398,120 @@ export class Room extends DurableObject {
   startRound() {
     const game = this.game;
     const owners = new Set(this.active().map(player => player.id));
-    const left = game.media.filter(media => !media.used && owners.has(media.owner));
+    const unused = game.media.filter(media => !media.used && owners.has(media.owner));
+    let left = unused.filter(media => !media.spare);
+    let only = null;
     if (!left.length) {
-      this.finish();
-      return;
+      // Spare photos decide between the players sharing the first place, preferably with someone else's photo.
+      const best = Math.max(...this.active().map(player => player.score));
+      const tied = this.active().filter(player => player.score === best).map(player => player.id);
+      const neutral = unused.filter(media => !tied.includes(media.owner));
+      left = neutral.length ? neutral : unused;
+      if (!game.tiebreak || game.teams || tied.length < 2 || !left.length) {
+        this.finish();
+        return;
+      }
+      only = tied;
     }
-    const media = left[crypto.getRandomValues(new Uint32Array(1))[0] % left.length];
+    const media = left[random(left.length)];
     media.used = true;
+    const first = game.status !== 'playing';
     game.status = 'playing';
+    const finale = !only && game.finale === true && left.length === 1 && !first;
+    const special = !only && media.kind !== 'video' && game.modes?.length
+      && (game.special === 'always' || (game.special === 'sometimes' && random(3) === 0));
+    const mode = special ? game.modes[random(game.modes.length)] : null;
+    const delay = first && game.countdown ? COUNTDOWN : mode || finale || only ? INTRO : 0;
     game.round = {
       id: crypto.randomUUID(), number: (game.round?.number ?? 0) + 1, media: media.id,
-      startedAt: Date.now(), deadline: Date.now() + game.response_seconds * SECOND,
-      revealedAt: null, answers: {}, confirmed: [],
+      startedAt: Date.now() + delay, deadline: Date.now() + delay + game.response_seconds * SECOND,
+      revealedAt: null, answers: {}, confirmed: [], first, finale, mode, only, gains: {}, nobody: false,
     };
   }
 
+  /** Players expected to answer. In a tiebreak the owner knows too much. */
+  expected() {
+    const { only, media } = this.game.round;
+    if (!only) return this.active();
+    const owner = this.game.media.find(item => item.id === media).owner;
+    return this.active().filter(player => only.includes(player.id) && player.id !== owner);
+  }
+
+  reveal(now) {
+    const game = this.game;
+    const round = game.round;
+    const owner = game.media.find(media => media.id === round.media).owner;
+    const guessers = this.expected().filter(player => player.id !== owner);
+    const right = Object.keys(round.answers).filter(id => id !== owner && round.answers[id].player === owner);
+    round.revealedAt = now;
+    round.gains = {};
+    round.nobody = guessers.length > 0 && !right.length;
+    for (const player of game.players) {
+      const answer = round.answers[player.id];
+      const found = right.includes(player.id);
+      const bonuses = [];
+      player.stats ??= newStats();
+      if (player.id === owner) {
+        for (const [id, other] of Object.entries(round.answers)) if (id !== owner && other.player !== owner) player.stats.fooled++;
+        if (round.nobody && (round.only ? round.only.includes(owner) : game.bonuses)) bonuses.push({ kind: 'ghost', points: GHOST_BONUS });
+      } else if (guessers.includes(player) || answer) {
+        player.streak = found ? (player.streak ?? 0) + 1 : 0;
+        player.stats.streak = Math.max(player.stats.streak, player.streak);
+        player.stats[found ? 'right' : 'wrong']++;
+        if (found) player.stats.spent += answer.spent;
+        if (found && game.bonuses && !round.only) {
+          if (right[0] === player.id && guessers.length > 1) bonuses.push({ kind: 'fastest', points: FASTEST_BONUS });
+          if (player.streak > 1) bonuses.push({ kind: 'streak', points: Math.min(50, 10 * (player.streak - 1)), length: player.streak });
+        }
+      }
+      if (player.id !== owner) player.stats.accused += Object.values(round.answers).filter(other => other.player === player.id).length;
+      const points = (answer?.points ?? 0) * (round.finale ? 2 : 1) + bonuses.reduce((sum, bonus) => sum + bonus.points, 0);
+      round.gains[player.id] = { points, bonuses };
+      player.score += points;
+    }
+  }
+
+  /** One title each at most, from the most remarkable to the least. */
+  giveTitles() {
+    const left = this.active().filter(player => player.stats);
+    const give = (title, value) => {
+      const best = left.filter(player => value(player.stats) > 0).sort((a, b) => value(b.stats) - value(a.stats))[0];
+      if (!best) return;
+      best.title = title;
+      left.splice(left.indexOf(best), 1);
+    };
+    give('ghost', stats => stats.fooled);
+    give('sniper', stats => stats.right > 1 ? 1 - stats.spent / stats.right : 0);
+    give('streak', stats => stats.streak > 2 ? stats.streak : 0);
+    give('suspect', stats => stats.accused);
+    give('detective', stats => stats.right);
+    give('lost', stats => stats.wrong);
+    for (const player of left) player.title = 'tourist';
+  }
+
+  setPaused(paused) {
+    const game = this.game;
+    if (paused === Boolean(game.pausedAt)) return;
+    if (paused) {
+      game.pausedAt = Date.now();
+      return;
+    }
+    const shift = Date.now() - game.pausedAt;
+    game.pausedAt = null;
+    game.round.startedAt += shift;
+    game.round.deadline += shift;
+    if (game.round.revealedAt) game.round.revealedAt += shift;
+  }
+
+  /** Time as seen by the round: it stops during a pause. */
+  now() {
+    return this.game.pausedAt ?? Date.now();
+  }
+
   finish() {
+    if (this.game.status === 'playing') this.giveTitles();
     this.game.status = 'finished';
+    this.game.pausedAt = null;
     this.game.round = null;
     this.game.media = [];
     this.game.closeAt = Date.now() + KEEP_RANKING;
@@ -340,6 +536,9 @@ export class Room extends DurableObject {
     const game = this.game;
     for (const player of game.players) {
       player.score = 0;
+      player.streak = 0;
+      player.stats = newStats();
+      player.title = null;
       if (!this.isActive(player)) continue;
       player.status = this.isPresent(player) ? 'connected' : 'left';
       // The pictures were deleted with the photos: each phone sends its own again.
@@ -390,18 +589,16 @@ export class Room extends DurableObject {
       return;
     }
     this.replaceHost(game.status === 'playing' ? AWAY_IN_GAME : AWAY_IN_LOBBY);
-    if (game.status !== 'playing') return;
+    if (game.status !== 'playing' || game.pausedAt) return;
     const round = game.round;
     const present = this.active().filter(player => this.isPresent(player));
     if (!round.revealedAt) {
-      if (now >= round.deadline || (present.length && present.every(player => round.answers[player.id]))) {
-        round.revealedAt = now;
-        for (const player of game.players) player.score += round.answers[player.id]?.points ?? 0;
-      }
+      const expected = this.expected().filter(player => this.isPresent(player));
+      if (now >= round.deadline || (present.length && expected.every(player => round.answers[player.id]))) this.reveal(now);
     } else if (now >= this.nextRoundAt() && present.length && (game.progression === 'automatic'
-        || (game.progression === 'all_confirm' && present.every(player => round.confirmed.includes(player.id))))) {
-      this.startRound();
-    }
+      || (game.progression === 'all_confirm' && present.every(player => round.confirmed.includes(player.id))))) {
+        this.startRound();
+      }
   }
 
   /** Date of the next thing to do without any player action. */
@@ -416,8 +613,8 @@ export class Room extends DurableObject {
     if (game.emptySince) dates.push(game.emptySince + ABANDONED);
     const grace = game.status === 'playing' ? AWAY_IN_GAME : AWAY_IN_LOBBY;
     for (const player of this.active()) if (player.awaySince) dates.push(player.awaySince + grace);
-    if (game.round && !game.round.revealedAt) dates.push(game.round.deadline);
-    if (game.round?.revealedAt && game.progression !== 'host_controlled') dates.push(this.nextRoundAt());
+    if (game.round && !game.round.revealedAt && !game.pausedAt) dates.push(game.round.deadline);
+    if (game.round?.revealedAt && !game.pausedAt && game.progression !== 'host_controlled') dates.push(this.nextRoundAt());
     return Math.min(...dates.filter(date => date > now));
   }
 
@@ -464,24 +661,40 @@ export class Room extends DurableObject {
     const view = {
       status: game.status, mode: 'photos', progression: game.progression, media_count: game.media_count,
       pool_count: game.pool_count ?? 0,
-      response_seconds: game.response_seconds, screenshots_allowed: game.screenshots_allowed,
+      response_seconds: game.response_seconds, next_delay_seconds: game.next_delay_seconds,
+      screenshots_allowed: game.screenshots_allowed, countdown: game.countdown === true, bonuses: game.bonuses === true,
+      finale: game.finale === true, tiebreak: game.tiebreak === true, teams: game.teams === true, videos: game.videos === true,
+      special: game.special ?? 'never', modes: game.modes ?? [], name: game.name ?? '', paused: Boolean(game.pausedAt),
       me: me.id, is_host: game.host === me.id, has_key: me.hasKey, game_key: me.gameKey,
       needs_key: me.hasKey ? this.active().filter(player => !player.hasKey)
         .map(player => ({ id: player.id, public_key: player.publicKey })) : [],
       players: this.active().map(player => ({
         id: player.id, nickname: player.nickname, avatar: player.avatar, status: player.status,
-        is_host: game.host === player.id, score: player.score,
+        is_host: game.host === player.id, score: player.score, away: Boolean(player.awaySince),
+        team: player.team ?? 0, streak: player.streak ?? 0, title: player.title ?? null,
       })),
     };
+    if (game.teams) {
+      // Average, so that a team with one more player has no advantage.
+      view.team_scores = [0, 1].map(team => {
+        const members = this.active().filter(player => (player.team ?? 0) === team);
+        return members.length ? Math.round(members.reduce((sum, player) => sum + player.score, 0) / members.length) : 0;
+      });
+    }
     if (round) {
       const revealed = round.revealedAt !== null;
       view.round = {
-        id: round.id, number: round.number, kind: 'photo', path: round.media, light: media.light, key: media.key,
-        total: game.media.filter(item => item.used || owners.has(item.owner)).length,
-        remaining_ms: Math.max(0, round.deadline - Date.now()), revealed,
+        id: round.id, number: round.number, kind: media.kind ?? 'photo', path: round.media, light: media.light, key: media.key,
+        total: game.media.filter(item => !item.spare && (item.used || owners.has(item.owner))).length,
+        remaining_ms: Math.max(0, round.deadline - this.now()), starts_in_ms: Math.max(0, round.startedAt - this.now()), revealed,
+        first: round.first === true, finale: round.finale === true, mode: round.mode ?? null, tiebreak: Boolean(round.only),
+        can_answer: this.expected().includes(me),
+        waiting: revealed ? [] : this.expected().filter(player => !round.answers[player.id]).map(player => player.id),
         answered: Boolean(round.answers[me.id]), confirmed: round.confirmed.includes(me.id),
         owner_id: revealed ? media.owner : null,
-        my_points: revealed ? round.answers[me.id]?.points ?? 0 : null,
+        my_points: revealed ? round.gains?.[me.id]?.points ?? 0 : null,
+        my_bonuses: revealed ? round.gains?.[me.id]?.bonuses ?? [] : [], nobody: revealed && round.nobody,
+        votes: revealed ? Object.entries(round.answers).map(([player, answer]) => ({ player, guess: answer.player })) : [],
       };
     }
     return view;
@@ -512,6 +725,9 @@ export class Room extends DurableObject {
   }
 }
 
+/** Returned by the actions that do not change the game: nothing to save. */
+const QUIET = Symbol('quiet');
+
 const ACTIONS = {
   set_avatar(room, me, { avatar }) {
     need(isText(avatar, 60) && (/^monster:\d{1,2}$/.test(avatar)
@@ -525,20 +741,22 @@ const ACTIONS = {
     target.gameKey = { from: me.publicKey, data };
     target.hasKey = true;
   },
-  register_media(room, me, { id, key, light = null }) {
+  register_media(room, me, { id, key, light = null, kind = 'photo', spare = false }) {
     const game = room.game;
     if (game.media.some(media => media.id === id && media.owner === me.id)) return;
     need(game.status === 'waiting', 'game_already_started');
     need(UUID.test(id) && isText(key, 300) && (light === null || UUID.test(light)), 'invalid_photo');
-    need(game.media.filter(media => media.owner === me.id).length < game.media_count, 'too_many_photos');
+    need(kind === 'photo' || (kind === 'video' && game.videos), 'invalid_photo');
+    const isSpare = spare === true;
+    need(game.media.filter(media => media.owner === me.id && Boolean(media.spare) === isSpare).length < (isSpare ? 1 : game.media_count), 'too_many_photos');
     for (const blob of light ? [id, light] : [id]) {
       need(room.sql.exec('select 1 from blobs where id = ? and player = ?', blob, me.id).toArray().length, 'photo_not_found');
     }
-    game.media.push({ id, light, owner: me.id, key, used: false });
+    game.media.push({ id, light, owner: me.id, key, used: false, kind, spare: isSpare });
   },
   ready(room, me) {
     need(room.game.status === 'waiting', 'game_already_started');
-    need(room.game.media.filter(media => media.owner === me.id).length === room.game.media_count, 'media_not_ready');
+    need(room.game.media.filter(media => media.owner === me.id && !media.spare).length === room.game.media_count, 'media_not_ready');
     me.status = 'ready';
   },
   start(room, me) {
@@ -546,17 +764,20 @@ const ACTIONS = {
     need(room.game.status === 'waiting', 'game_already_started');
     need(room.active().length >= 2, 'two_players_required');
     need(room.active().every(player => player.status === 'ready'), 'players_not_ready');
+    need(!room.game.teams || new Set(room.active().map(player => player.team ?? 0)).size === 2, 'empty_team');
     room.startRound();
   },
   answer(room, me, { round: id, player }) {
     const round = room.game.round;
     need(round && round.id === id && !round.revealedAt, 'round_not_active');
+    need(!room.game.pausedAt, 'game_paused');
+    need(room.expected().includes(me), 'not_in_tiebreak');
     need(Date.now() < round.deadline, 'answer_deadline_passed');
     need(room.active().some(other => other.id === player), 'invalid_guess_player');
     if (round.answers[me.id]) return;
-    const spent = (Date.now() - round.startedAt) / (round.deadline - round.startedAt);
+    const spent = Math.max(0, (Date.now() - round.startedAt) / (round.deadline - round.startedAt));
     const right = room.game.media.find(media => media.id === round.media).owner === player;
-    round.answers[me.id] = { player, points: right ? Math.max(1, Math.round((1 - spent) * 100)) : 0 };
+    round.answers[me.id] = { player, spent, points: right ? Math.max(1, Math.round((1 - spent) * 100)) : 0 };
   },
   confirm(room, me, { round: id }) {
     const round = room.game.round;
@@ -564,7 +785,46 @@ const ACTIONS = {
   },
   next(room, me) {
     need(room.game.host === me.id, 'host_required');
-    if (room.game.round?.revealedAt) room.startRound();
+    if (room.game.round?.revealedAt && !room.game.pausedAt) room.startRound();
+  },
+  pause(room, me, { paused }) {
+    need(room.game.host === me.id, 'host_required');
+    need(room.game.status === 'playing', 'round_not_active');
+    room.setPaused(paused === true);
+  },
+  set_rules(room, me, { rules }) {
+    need(room.game.host === me.id, 'host_required');
+    need(room.game.status === 'waiting', 'game_already_started');
+    need(rules && typeof rules === 'object', 'invalid_rules');
+    Object.assign(room.game, readRules(rules));
+  },
+  give_host(room, me, { player }) {
+    need(room.game.host === me.id, 'host_required');
+    const target = room.active().find(other => other.id === player);
+    need(target && !target.awaySince, 'invalid_player');
+    room.game.host = target.id;
+  },
+  set_team(room, me, { team, player = me.id }) {
+    need(room.game.status === 'waiting', 'game_already_started');
+    need(player === me.id || room.game.host === me.id, 'host_required');
+    const target = room.active().find(other => other.id === player);
+    need(target && isInt(team, 0, 1), 'invalid_player');
+    target.team = team;
+  },
+  react(room, me, { emoji }) {
+    need(isInt(emoji, 0, REACTIONS - 1), 'invalid_reaction');
+    if (!room.tooSoon('react ' + me.id, 400)) room.tell({ reaction: { player: me.id, emoji } });
+    return QUIET;
+  },
+  nudge(room, me, { player }) {
+    const target = room.active().find(other => other.id === player);
+    need(target && target !== me, 'invalid_player');
+    if (!room.tooSoon('nudge ' + player, 5 * SECOND)) room.tell({ nudge: me.id }, [target]);
+    return QUIET;
+  },
+  captured(room, me) {
+    if (!room.tooSoon('captured ' + me.id, 2 * SECOND)) room.tell({ captured: me.id });
+    return QUIET;
   },
   async replay(room, me) {
     need(room.game.host === me.id, 'host_required');
@@ -602,7 +862,9 @@ export class Stats extends DurableObject {
       create table if not exists rooms (id text primary key, players integer not null, status text not null, bytes integer not null, at integer not null);
       create table if not exists days (day text primary key, requests integer not null default 0, games integer not null default 0, peak integer not null default 0);
       create table if not exists flags (name text primary key, value integer not null);
-    `);
+      create table if not exists texts (name text primary key, value text not null, at integer not null);
+      create table if not exists faults (id integer primary key autoincrement, message text not null, at integer not null);
+      `);
     if (!this.sql.exec("select 1 from pragma_table_info('rooms') where name = 'empty_since'").toArray().length) {
       this.sql.exec('alter table rooms add column empty_since integer');
     }
@@ -655,6 +917,56 @@ export class Stats extends DurableObject {
     this.count(requests, known || status === 'finished' ? 0 : 1, this.live().players);
   }
 
+  text(name) {
+    return this.sql.exec('select value, at from texts where name = ?', name).toArray()[0];
+  }
+
+  setText(name, value) {
+    this.sql.exec('insert or replace into texts values (?, ?, ?)', name, value, Date.now());
+  }
+
+  /** The first phone using a key becomes its only phone. Changing the key frees it. */
+  async checkDevice(owner, device, time, sign, method, body) {
+    const bound = JSON.parse(this.text('device')?.value ?? 'null');
+    const known = bound?.owner === owner ? bound.device : null;
+    if (!device) return known ? 'other_device' : null;
+    if (known && known !== device) return 'other_device';
+    if (!(Math.abs(Date.now() - Number(time)) < 5 * MINUTE)) return 'wrong_clock';
+    try {
+      if (!await signed(device, sign, `${method}\n${time}\n${body}`)) return 'wrong_signature';
+    } catch (error) {
+      return 'wrong_signature';
+    }
+    if (!known) this.setText('device', JSON.stringify({ owner, device }));
+    return null;
+  }
+
+  /** Shown for one day. */
+  message() {
+    const row = this.text('message');
+    return row?.value && Date.now() - row.at < 24 * 60 * MINUTE ? { text: row.value, id: row.at } : { text: '', id: 0 };
+  }
+
+  async setMessage(text) {
+    this.setText('message', text);
+    if (!text) return;
+    const ids = this.sql.exec('select id from rooms where players > 0').toArray();
+    await Promise.allSettled(ids.map(({ id }) => this.env.ROOMS.get(this.env.ROOMS.idFromString(id)).notice(text)));
+  }
+
+  fault(message) {
+    this.sql.exec('insert into faults (message, at) values (?, ?)', message, Date.now());
+    this.sql.exec('delete from faults where id <= (select max(id) from faults) - 20');
+  }
+
+  /** From the average cost of the games of the week. */
+  gamesLeft(days) {
+    const games = days.reduce((sum, day) => sum + day.games, 0);
+    const requests = days.reduce((sum, day) => sum + day.requests, 0);
+    const used = days.find(day => day.day === this.today())?.requests ?? 0;
+    return Math.max(0, Math.floor((DAILY_REQUESTS * STOP_AT - used) / (games ? requests / games : 150)));
+  }
+
   paused() {
     return this.sql.exec("select value from flags where name = 'paused'").toArray()[0]?.value === 1;
   }
@@ -686,9 +998,11 @@ export class Stats extends DurableObject {
   summary() {
     this.sql.exec('delete from rooms where at < ?', Date.now() - 3 * 60 * MINUTE);
     this.count(2);
+    const days = this.sql.exec('select day, requests, games, peak from days order by day desc limit 7').toArray();
     return {
       ...this.live(), paused: this.paused(), requests_limit: DAILY_REQUESTS, bytes_limit: STORAGE_BYTES,
-      days: this.sql.exec('select day, requests, games, peak from days order by day desc limit 7').toArray(),
+      days, games_left: this.gamesLeft(days), message: this.message().text,
+      faults: this.sql.exec('select message, at from faults order by id desc limit 5').toArray(),
     };
   }
 }

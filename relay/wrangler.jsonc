@@ -13,7 +13,7 @@
     ]
   },
   // Announced to the older apps. Same numbers as in build-windows.ps1; DOWNLOAD_URL adds a download button.
-  "vars": { "LATEST_CODE": 8, "LATEST_NAME": "0.5.0", "DOWNLOAD_URL": "https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk" },
+  "vars": { "LATEST_CODE": 9, "LATEST_NAME": "0.6.0", "DOWNLOAD_URL": "https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk" },
   // The free plan only accepts SQLite-backed objects.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room", "Stats"] }]
   // OWNER_HASH (SHA-256 of signature/owner.key) is a secret: wrangler secret put OWNER_HASH.

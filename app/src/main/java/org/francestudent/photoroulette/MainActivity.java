@@ -7,230 +7,176 @@ import android.content.ContentUris;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
 import android.provider.MediaStore;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
 import android.util.Size;
+import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
-import org.json.JSONArray;
+
 import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
-import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.Set;
 
+/** Home, profile, creation of a game and choice of the photos. The game itself is in OnlineGame. */
 public class MainActivity extends Activity {
-    private static final int ACTION_MANUAL_PICK = 1;
-    private static final int ACTION_RANDOM_PICK = 2;
     private static final int PICK_MEDIA = 42;
-    private static final int PICK_AVATAR = 44;
     private static final int REQUEST_MEDIA_PERMISSION = 43;
+    private static final int PICK_AVATAR = 44;
     private static final int MAX_POOL = 60;
-    private Ui.Choice countSpinner;
-    private final Handler demoHandler;
-    private long demoQuestionDeadline;
-    private int demoQuestionIndex;
-    private long demoQuestionStartedAt;
-    private int demoResponseSeconds;
-    private final DemoTicker demoTick;
-    private TextView demoTimerView;
-    private Ui.Choice modeSpinner;
-    private Ui.Choice nextDelaySpinner;
-    private Ui.Choice progressionSpinner;
-    private Ui.Choice responseSpinner;
-    private LinearLayout root;
-    private CheckBox screenshotsCheckBox;
-    private CheckBox poolCheckBox;
-    private TextView selectionStatus;
-    private EditText creatorNickname;
-    private EditText joinNicknameField;
-    private EditText joinCodeField;
-    private String currentGameMode;
-    private int currentMediaCount;
-    /** Photos each player offers, or 0 when he chooses exactly those that are played. */
-    private int currentPoolCount;
-    private boolean joiningExistingGame;
-    private boolean homeShown;
-    private Dialog photoDialog;
-    private Profile profile;
-    /** Newer version announced by the server, or null. */
-    private JSONObject update;
-    private String gameAvatar = "monster:0";
-    private String draftAvatar;
-    private Bitmap draftImage;
-    private Ui.Avatar profilePreview;
-    private final ArrayList<Ui.Avatar> profileTiles = new ArrayList<>();
-    private OnlineGame game;
-    private final ArrayList<MediaItem> selectedMedia = new ArrayList<>();
-    private final Set<String> manuallySelectedUris = new HashSet();
-    private int pendingMediaAction = ACTION_MANUAL_PICK;
-    private final ArrayList<String> demoPlayers = new ArrayList<>();
-    private final ArrayList<Integer> demoScores = new ArrayList<>();
 
-    static class MediaItem {
+    static final class MediaItem {
+        final Uri uri;
+        final boolean video;
         /** Set once sent: ids on the server, encrypted key, and the visit it was sent during. */
         String path;
         String light;
         String key;
         int sentIn;
-        final long durationMs;
-        final Uri uri;
-        final boolean video;
 
-        MediaItem(Uri uri, boolean z, long j) {
+        MediaItem(Uri uri, boolean video) {
             this.uri = uri;
-            this.video = z;
-            this.durationMs = j;
+            this.video = video;
         }
     }
 
+    private LinearLayout root;
+    private boolean homeShown;
+    private Dialog photoDialog;
+    private OnlineGame game;
+    private Profile profile;
+    /** Newer version announced by the server, or null. */
+    private JSONObject update;
 
+    private EditText nicknameField;
+    private EditText codeField;
+    private String gameAvatar = "monster:0";
 
-    public MainActivity() {
-        Handler handler = new Handler();
-        this.demoHandler = handler;
-        this.demoTick = new DemoTicker(this, handler);
-        this.demoResponseSeconds = 20;
+    /** Rules of the game being created, or null when joining one. */
+    private JSONObject newRules;
+    /** Code of the group of friends whose room is being opened, or null. */
+    private String groupCode;
+    private int mediaCount = 3;
+    private int poolCount;
+    private boolean videosAllowed;
+    private boolean pickAtRandom;
+    private final ArrayList<MediaItem> selectedMedia = new ArrayList<>();
+
+    private String draftAvatar;
+    private Bitmap draftImage;
+    private Ui.Avatar profilePreview;
+    private final ArrayList<Ui.Avatar> profileTiles = new ArrayList<>();
+    /** Kept as an Object: the class does not exist before Android 14. */
+    private Object captureCallback;
+
+    // ---- Life of the screen
+
+    @Override
+    protected void onCreate(Bundle state) {
+        Settings.init(this);
+        if (Settings.on(Settings.DARK)) setTheme(R.style.AppThemeDark);
+        super.onCreate(state);
+        T.init();
+        Ui.init(this);
+        profile = new Profile(this);
+        game = new OnlineGame(this);
+        if (News.pending(this)) News.show(this, false, () -> openInvitation(getIntent()));
+        else openInvitation(getIntent());
+        checkUpdate();
     }
 
-    private void addPreview(LinearLayout row, MediaItem item, int index, int columns) {
-        int size = getResources().getDisplayMetrics().widthPixels / columns;
-        FrameLayout polaroid = new FrameLayout(this);
-        polaroid.setBackground(new Ui.Sticker(Color.WHITE, 6, 0));
-        polaroid.setPadding(dp(7), dp(7), dp(7), dp(24));
-        polaroid.setContentDescription((item.video ? "Vidéo " : "Photo ") + (index + 1) + ", voir en grand");
-        polaroid.setOnClickListener(v -> showMediaPreview(item));
-        polaroid.setRotation(new float[]{-2.5f, 1.8f, -1.2f, 2.6f}[index % 4]);
-        ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setBackgroundColor(Ui.INK);
-        polaroid.addView(image, new FrameLayout.LayoutParams(-1, size - dp(24)));
-        if (item.video) {
-            TextView badge = Ui.title(this, "Vidéo " + (item.durationMs / 1000) + " s", 14);
-            badge.setBackground(new Ui.Sticker(Ui.YELLOW, 10, 0));
-            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-            polaroid.addView(badge, new FrameLayout.LayoutParams(-2, -2));
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.getData() == null) return;
+        setIntent(intent);
+        if (game.inGame()) toast(T.s("Quitte d'abord la partie en cours.", "Leave the current game first."));
+        else openInvitation(intent);
+    }
+
+    /** Link of an invitation: photoroulette://rejoindre/ABC123. Otherwise the home page. */
+    private void openInvitation(Intent intent) {
+        Uri link = intent == null ? null : intent.getData();
+        String code = link == null || link.getLastPathSegment() == null ? "" : link.getLastPathSegment().toUpperCase(Locale.US);
+        if (intent != null) intent.setData(null);
+        showHome();
+        if (code.matches("[A-Z0-9]{6}")) showJoinGame(code);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (Build.VERSION.SDK_INT >= 34) {
+            Activity.ScreenCaptureCallback callback = game::reportCapture;
+            captureCallback = callback;
+            registerScreenCaptureCallback(getMainExecutor(), callback);
         }
-        row.addView(polaroid, Ui.params(0, -2, 1, dp(5)));
-        Ui.pop(polaroid, index * 45);
-        new Thread(() -> {
-            try {
-                Bitmap bitmap = Build.VERSION.SDK_INT >= 29
-                        ? getContentResolver().loadThumbnail(item.uri, new Size(size, size), null)
-                        : MediaStore.Images.Media.getBitmap(getContentResolver(), item.uri);
-                runOnUiThread(() -> image.setImageBitmap(bitmap));
-            } catch (Exception ignored) {
-            }
-        }).start();
+        game.visible(true);
     }
 
-    private void showMediaPreview(MediaItem mediaItem) {
-        if (!mediaItem.video) {
-            ZoomImage view = showPhoto(null);
-            new Thread(() -> {
-                java.io.File copy = null;
-                try {
-                    copy = java.io.File.createTempFile("preview", ".tmp", getCacheDir());
-                    try (java.io.InputStream input = getContentResolver().openInputStream(mediaItem.uri);
-                            java.io.OutputStream output = new java.io.FileOutputStream(copy)) {
-                                GameServer.copy(input, output);
-                            }
-                    Bitmap bitmap = Photos.decode(copy, Photos.MAX_SIDE);
-                    runOnUiThread(() -> view.setBitmap(bitmap));
-                } catch (Exception error) {
-                    runOnUiThread(() -> Toast.makeText(this, "Cette photo est illisible.", Toast.LENGTH_LONG).show());
-                } finally {
-                    if (copy != null) copy.delete();
-                }
-            }).start();
-            return;
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (Build.VERSION.SDK_INT >= 34 && captureCallback != null) {
+            unregisterScreenCaptureCallback((Activity.ScreenCaptureCallback) captureCallback);
         }
-        Dialog dialog = new Dialog(this);
-        LinearLayout frame = new LinearLayout(this);
-        frame.setOrientation(LinearLayout.VERTICAL);
-        frame.setPadding(dp(12), dp(12), dp(12), dp(12));
-        frame.setBackground(new Ui.Sticker(Color.WHITE, 10, 0));
-        int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.6f);
-        VideoView video = new VideoView(this);
-        video.setVideoURI(mediaItem.uri);
-        video.setOnPreparedListener(player -> {
-            player.setLooping(true);
-            player.setVolume(0f, 0f);
-        });
-        video.setOnClickListener(v -> {
-            if (video.isPlaying()) video.pause(); else video.start();
-        });
-        frame.addView(video, new LinearLayout.LayoutParams(-1, height));
-        video.post(video::start);
-        Button close = primaryButton("Fermer");
-        close.setOnClickListener(v -> dialog.dismiss());
-        frame.addView(close);
-        dialog.setContentView(frame);
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawableResource(android.R.color.transparent);
-            window.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.92f), -2);
-        }
+        game.visible(false);
+        game.flushUsage();
     }
 
-    /** Full screen photo, closed automatically when the game moves on. */
-    ZoomImage showPhoto(Bitmap bitmap) {
-        closePhoto();
-        Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-        // A dialog has its own window: the screenshot rule of the game applies to it too.
-        dialog.getWindow().addFlags(getWindow().getAttributes().flags
-                & android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(Ui.INK);
-        ZoomImage image = new ZoomImage(this);
-        image.setBitmap(bitmap);
-        frame.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        Button close = primaryButton("Fermer");
-        close.setOnClickListener(v -> dialog.dismiss());
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(150), -2,
-                android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
-        params.bottomMargin = dp(36);
-        frame.addView(close, params);
-        dialog.setContentView(frame);
-        dialog.show();
-        photoDialog = dialog;
-        return image;
+    @Override
+    protected void onDestroy() {
+        game.shutdown();
+        super.onDestroy();
     }
 
-    private void closePhoto() {
-        if (photoDialog != null) photoDialog.dismiss();
-        photoDialog = null;
+    @Override
+    public void onBackPressed() {
+        if (game.inGame()) game.confirmLeave();
+        else if (!homeShown) showHome();
+        else super.onBackPressed();
     }
 
-    private void answerDemo(int i) {
-        this.demoHandler.removeCallbacks(this.demoTick);
-        long jCurrentTimeMillis = System.currentTimeMillis() - this.demoQuestionStartedAt;
-        int i2 = this.demoResponseSeconds;
-        int iMax = Math.max(ACTION_MANUAL_PICK, (int) ((((((long) i2) * 1000) - jCurrentTimeMillis) * 100) / (((long) i2) * 1000)));
-        boolean correct = i == ACTION_MANUAL_PICK;
-        int points = correct ? iMax : 0;
-        // Le joueur qui lance la démonstration représente l'utilisateur local.
-        showDemoResult(correct ? 0 : i, points);
+    /** New colours or language: everything is drawn again. */
+    void restart() {
+        recreate();
+    }
+
+    // ---- Building blocks shared by all screens
+
+    int dp(int value) {
+        return Ui.dp(value);
+    }
+
+    void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
     LinearLayout baseLayout() {
@@ -241,6 +187,31 @@ public class MainActivity extends Activity {
         layout.setClipChildren(false);
         homeShown = false;
         return layout;
+    }
+
+    LinearLayout cardLayout() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(18));
+        card.setBackground(new Ui.Sticker(Ui.PAPER, 22, 5));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(8), 0, dp(8));
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    TextView label(String text, int size) {
+        TextView view = size >= 20 ? Ui.title(this, text, size) : Ui.text(this, text, size);
+        view.setPadding(0, dp(4), 0, dp(4));
+        return view;
+    }
+
+    Button button(String text) {
+        return new Ui.StickerButton(this, text, Ui.PAPER);
+    }
+
+    Button primaryButton(String text) {
+        return new Ui.StickerButton(this, text, Ui.YELLOW);
     }
 
     /** Low-key action, for leaving or going back. */
@@ -256,148 +227,534 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private EditText field(String hint) {
+    EditText field(String hint) {
         EditText field = new EditText(this);
         field.setHint(hint);
         Ui.styleDisplay(field, 22);
-        field.setHintTextColor(0xFF756C8C);
+        field.setHintTextColor(Ui.HINT);
         field.setSingleLine(true);
         field.setPadding(dp(16), 0, dp(16), 0);
-        field.setBackground(new Ui.Sticker(Color.WHITE, 16, 0));
+        field.setBackground(new Ui.Sticker(Ui.FIELD, 16, 0));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(58));
         params.setMargins(0, dp(2), 0, dp(12));
         field.setLayoutParams(params);
         return field;
     }
 
+    private void addBack(LinearLayout layout, Runnable action) {
+        Button back = quietButton(T.s("Retour", "Back"));
+        back.setOnClickListener(v -> action.run());
+        layout.addView(back);
+    }
+
     void celebrate() {
         addContentView(new Ui.Confetti(this), new FrameLayout.LayoutParams(-1, -1));
     }
 
-    Button button(String str) {
-        return new Ui.StickerButton(this, str, Ui.PAPER);
+    void setScreen(View view, int color) {
+        closePhoto();
+        int background = Ui.background(color);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setBackground(new Ui.Sunburst(background));
+        scroll.addView(view);
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        setContentView(scroll);
+        Window window = getWindow();
+        window.setStatusBarColor(background);
+        window.setNavigationBarColor(background);
+        window.getDecorView().setSystemUiVisibility(Settings.on(Settings.DARK) ? 0
+                : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
-    LinearLayout cardLayout() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(14), dp(16), dp(18));
-        card.setBackground(new Ui.Sticker(Ui.PAPER, 22, 5));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, dp(8), 0, dp(8));
-        card.setLayoutParams(params);
-        return card;
+    // ---- Full screen photo
+
+    /** Closed automatically when the game moves on. */
+    ZoomImage showPhoto(Bitmap bitmap) {
+        closePhoto();
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        // A dialog has its own window: the screenshot rule of the game applies to it too.
+        dialog.getWindow().addFlags(getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Ui.INK);
+        ZoomImage image = new ZoomImage(this);
+        image.setBitmap(bitmap);
+        frame.addView(image, new FrameLayout.LayoutParams(-1, -1));
+        Button close = primaryButton(T.s("Fermer", "Close"));
+        close.setOnClickListener(v -> dialog.dismiss());
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(150), -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        params.bottomMargin = dp(36);
+        frame.addView(close, params);
+        dialog.setContentView(frame);
+        dialog.show();
+        photoDialog = dialog;
+        return image;
     }
 
-    private void chooseRandomMedia() {
-        ArrayList<MediaItem> arrayList = new ArrayList();
-        int i = 0;
-        if (selectedMode() != ACTION_MANUAL_PICK) {
-            arrayList.addAll(queryMedia(false));
+    private void closePhoto() {
+        if (photoDialog != null) photoDialog.dismiss();
+        photoDialog = null;
+    }
+
+    private File copyOf(Uri uri, String prefix) throws Exception {
+        File copy = File.createTempFile(prefix, ".tmp", getCacheDir());
+        try (InputStream input = getContentResolver().openInputStream(uri); OutputStream output = new FileOutputStream(copy)) {
+            GameServer.copy(input, output);
         }
-        if (selectedMode() != 0) {
-            arrayList.addAll(queryMedia(true));
-        }
-        Collections.shuffle(arrayList);
-        if (Settings.on(Settings.NO_REPEAT)) {
-            Set<String> played = Settings.played();
-            arrayList.sort((a, b) -> Boolean.compare(played.contains(a.uri.toString()), played.contains(b.uri.toString())));
-        }
-        ArrayList arrayList2 = new ArrayList();
-        HashSet hashSet = new HashSet();
-        int i2 = 0;
-        int wantedPhotos = requiredPhotos() + Math.max(0, poolCount() - selectedCount());
-        for (MediaItem mediaItem : arrayList) {
-            if (!hashSet.contains(mediaItem.uri.toString()) && (!mediaItem.video || i < requiredVideos())) {
-                if (mediaItem.video ? Videos.usable(this, mediaItem.uri) : i2 < wantedPhotos) {
-                    arrayList2.add(mediaItem);
-                    hashSet.add(mediaItem.uri.toString());
-                    if (mediaItem.video) {
-                        i += ACTION_MANUAL_PICK;
-                    } else {
-                        i2 += ACTION_MANUAL_PICK;
-                    }
-                    if (i == requiredVideos() && i2 == wantedPhotos) {
-                        break;
-                    }
-                }
-            }
-        }
-        // A small gallery offers what it has.
-        if (arrayList2.size() < selectedCount()) {
-            Toast.makeText(this, "Pas assez de médias compatibles trouvés dans la galerie.", ACTION_MANUAL_PICK).show();
+        return copy;
+    }
+
+    private void showMediaPreview(MediaItem item) {
+        if (item.video) {
+            showVideoPreview(item);
             return;
         }
-        this.selectedMedia.clear();
-        this.selectedMedia.addAll(arrayList2);
-        this.manuallySelectedUris.clear();
-        showMediaConfirmation();
-    }
-
-    private void continueMediaAction() {
-        if (this.pendingMediaAction == ACTION_RANDOM_PICK) {
-            chooseRandomMedia();
-        } else {
-            launchPicker();
-        }
-    }
-
-    int dp(int i) {
-        return (int) ((i * getResources().getDisplayMetrics().density) + 0.5f);
-    }
-
-    private long getDuration(Uri uri) {
-        MediaMetadataRetriever mediaMetadataRetriever = new MediaMetadataRetriever();
-        long j = 0;
-        try {
-            mediaMetadataRetriever.setDataSource(this, uri);
-            String strExtractMetadata = mediaMetadataRetriever.extractMetadata(9);
-            if (strExtractMetadata != null) {
-                j = Long.parseLong(strExtractMetadata);
-            }
-            return j;
-        } catch (Exception e) {
-            return 0L;
-        } finally {
+        ZoomImage view = showPhoto(null);
+        new Thread(() -> {
+            File copy = null;
             try {
-                mediaMetadataRetriever.release();
-            } catch (Exception e2) {
+                copy = copyOf(item.uri, "preview");
+                Bitmap bitmap = Photos.decode(copy, Photos.MAX_SIDE);
+                runOnUiThread(() -> view.setBitmap(bitmap));
+            } catch (Exception error) {
+                runOnUiThread(() -> toast(T.s("Cette photo est illisible.", "This photo cannot be read.")));
+            } finally {
+                if (copy != null) copy.delete();
             }
+        }).start();
+    }
+
+    private void showVideoPreview(MediaItem item) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setPadding(dp(12), dp(12), dp(12), dp(12));
+        frame.setBackground(new Ui.Sticker(Color.WHITE, 10, 0));
+        VideoView video = new VideoView(this);
+        video.setVideoURI(item.uri);
+        video.setOnPreparedListener(player -> {
+            player.setLooping(true);
+            player.setVolume(0, 0);
+        });
+        frame.addView(video, new LinearLayout.LayoutParams(-1, (int) (getResources().getDisplayMetrics().heightPixels * 0.6f)));
+        video.post(video::start);
+        Button close = primaryButton(T.s("Fermer", "Close"));
+        close.setOnClickListener(v -> dialog.dismiss());
+        frame.addView(close);
+        dialog.setContentView(frame);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawableResource(android.R.color.transparent);
+            window.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.92f), -2);
         }
     }
 
-    TextView label(String str, int i) {
-        TextView view = i >= 20 ? Ui.title(this, str, i) : Ui.text(this, str, i);
-        view.setPadding(0, dp(4), 0, dp(4));
-        return view;
+    // ---- Home
+
+    /** Asked once per launch. Without an answer, the app simply says nothing. */
+    private void checkUpdate() {
+        new Thread(() -> {
+            try {
+                JSONObject latest = GameServer.request("GET", "/version", "none", null);
+                int installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    showNotice(latest);
+                    if (latest.optInt("code") <= installed) return;
+                    update = latest;
+                    refreshHome();
+                });
+            } catch (Exception offline) {
+                // Asked again at the next launch.
+            }
+        }).start();
+    }
+
+    /** Message of the person who runs the server, shown once. */
+    private void showNotice(JSONObject latest) {
+        String id = latest.optString("notice_id");
+        if (latest.isNull("notice") || id.equals(Settings.text("notice_seen", ""))) return;
+        new AlertDialog.Builder(this).setTitle(T.s("Message de Photo Roulette", "Message from Photo Roulette"))
+                .setMessage(latest.optString("notice")).setPositiveButton("OK", null).show();
+        Settings.set("notice_seen", id);
+    }
+
+    private void showUpdate() {
+        // The personal build has another signature: Android would refuse the public file.
+        String url = OwnerGauge.PERSONAL || update.isNull("url") ? "" : update.optString("url");
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle(T.s("Version " + update.optString("name") + " disponible", "Version " + update.optString("name") + " available"))
+                .setMessage(url.isEmpty()
+                        ? T.s("Demande le nouveau fichier à la personne qui t'a donné le jeu, puis installe-le par-dessus. Ton profil et tes réglages sont conservés.",
+                                "Ask the person who gave you the game for the new file, then install it over this one. Your profile and settings are kept.")
+                        : T.s("Télécharge le fichier, puis installe-le par-dessus. Ton profil et tes réglages sont conservés.",
+                                "Download the file, then install it over this one. Your profile and settings are kept."))
+                .setNegativeButton(T.s("Plus tard", "Later"), null);
+        if (url.startsWith("https://")) {
+            dialog.setPositiveButton(T.s("Télécharger", "Download"), (d, which) -> open(new Intent(Intent.ACTION_VIEW, Uri.parse(url))));
+        }
+        dialog.show();
+    }
+
+    void open(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (android.content.ActivityNotFoundException none) {
+            toast(T.s("Aucune application ne peut ouvrir ça.", "No app can open this."));
+        }
+    }
+
+    void refreshHome() {
+        if (homeShown) showHome();
+    }
+
+    void showHome() {
+        newRules = null;
+        groupCode = null;
+        selectedMedia.clear();
+        root = baseLayout();
+        homeShown = true;
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout corner = new LinearLayout(this);
+        corner.setGravity(Gravity.CENTER_VERTICAL);
+        corner.setPadding(dp(6), dp(4), dp(16), dp(8));
+        corner.setBackground(new Ui.Sticker(Ui.PAPER, 26, 4));
+        corner.setContentDescription(T.s("Mon profil", "My profile"));
+        corner.setOnClickListener(v -> showProfile());
+        corner.addView(avatarView(profile.avatar()), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView name = Ui.title(this, profile.exists() ? profile.nickname() : T.s("Mon profil", "My profile"), 17);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setMaxWidth(dp(130));
+        name.setPadding(dp(8), 0, 0, 0);
+        corner.addView(name);
+        TextView settings = Ui.title(this, T.s("Réglages", "Settings"), 17);
+        settings.setGravity(Gravity.CENTER);
+        settings.setPadding(dp(16), 0, dp(16), dp(4));
+        settings.setBackground(new Ui.Sticker(Ui.PAPER, 26, 4));
+        settings.setOnClickListener(v -> new SettingsScreen(this).show());
+        LinearLayout top = new LinearLayout(this);
+        top.setBaselineAligned(false);
+        top.addView(settings, new LinearLayout.LayoutParams(-2, dp(56)));
+        top.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1));
+        top.addView(corner, new LinearLayout.LayoutParams(-2, dp(56)));
+        root.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1));
+        root.addView(new Ui.Logo(this), new LinearLayout.LayoutParams(-1, -2));
+        TextView tagline = Ui.text(this, T.s("Une photo sort. Qui va avoir honte ?", "A photo comes up. Who will be ashamed?"), 18);
+        tagline.setGravity(Gravity.CENTER);
+        tagline.setPadding(0, dp(4), 0, dp(14));
+        root.addView(tagline);
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int height = getResources().getDisplayMetrics().heightPixels;
+        int size = (int) Math.min(width * 0.82f, height * 0.34f);
+        Ui.Wheel wheel = new Ui.Wheel(this);
+        root.addView(wheel, new LinearLayout.LayoutParams(size, size + dp(16)));
+        Ui.pop(wheel, 0);
+        root.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(18)));
+        if (update != null) {
+            TextView notice = Ui.text(this, T.s("Version " + update.optString("name") + " disponible",
+                    "Version " + update.optString("name") + " available"), 16);
+            notice.setGravity(Gravity.CENTER);
+            notice.setMinHeight(dp(48));
+            notice.setPadding(dp(16), dp(6), dp(16), dp(8));
+            Ui.sticker(notice, Ui.GREEN, 14, 0);
+            notice.setOnClickListener(v -> showUpdate());
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.bottomMargin = dp(10);
+            root.addView(notice, params);
+        }
+        if (game.savedCode() != null) {
+            Button resume = primaryButton(T.s("Reprendre ma partie", "Resume my game"));
+            resume.setTextSize(22);
+            resume.setOnClickListener(v -> {
+                if (game.savedCode() == null) return;
+                game.useAvatar(profile.avatar(), profile.imageFile());
+                joinOnline(game.savedNickname(), game.savedCode(), null);
+            });
+            root.addView(resume);
+        }
+        Button create = new Ui.StickerButton(this, T.s("Créer une partie", "Create a game"), Ui.PINK);
+        create.setTextSize(22);
+        create.setOnClickListener(v -> showCreateGame(null, ""));
+        root.addView(create);
+        Button join = button(T.s("Rejoindre une partie", "Join a game"));
+        join.setTextSize(22);
+        join.setOnClickListener(v -> showJoinGame(""));
+        root.addView(join);
+        if (!History.groups().isEmpty()) {
+            Button groups = quietButton(T.s("Mes groupes", "My groups"));
+            groups.setOnClickListener(v -> showGroups());
+            root.addView(groups);
+        }
+        OwnerGauge.attach(this, root);
+        root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1));
+        setScreen(root, Ui.YELLOW);
+    }
+
+    // ---- Creating and joining
+
+    /** True when the nickname is there; otherwise the player is told. */
+    private boolean hasNickname() {
+        if (!nicknameField.getText().toString().trim().isEmpty()) return true;
+        toast(T.s("Il manque ton pseudo.", "Your nickname is missing."));
+        nicknameField.requestFocus();
+        return false;
+    }
+
+    private void showCreateGame(String code, String roomName) {
+        groupCode = code;
+        root = baseLayout();
+        root.addView(label(T.s("À toi de fixer les règles", "You make the rules"), 32));
+        LinearLayout who = cardLayout();
+        who.addView(label(T.s("Ton pseudo", "Your nickname"), 20));
+        nicknameField = field(T.s("Le boss final", "The final boss"));
+        who.addView(identityRow(nicknameField));
+        root.addView(who);
+        JSONObject values = Rules.saved();
+        try {
+            values.put("name", code == null ? "" : roomName);
+        } catch (org.json.JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        Rules form = new Rules(this, true);
+        form.addTo(root, values);
+
+        root.addView(label(T.s("Et maintenant, tes photos", "And now, your photos"), 24));
+        addPickButtons(() -> {
+            if (!hasNickname()) return false;
+            newRules = form.read();
+            mediaCount = newRules.optInt("media_count");
+            poolCount = newRules.optInt("pool_count");
+            videosAllowed = newRules.optBoolean("videos");
+            return true;
+        });
+        addBack(root, this::showHome);
+        setScreen(root, Ui.BLUE);
+    }
+
+    private interface Check {
+        boolean ready();
+    }
+
+    private void addPickButtons(Check check) {
+        Button random = primaryButton(T.s("Tirer au hasard (même pas peur)", "Pick at random (not scared)"));
+        random.setOnClickListener(v -> {
+            if (check.ready()) pick(true);
+        });
+        root.addView(random);
+        Button choose = button(T.s("Choisir moi-même", "Choose myself"));
+        choose.setOnClickListener(v -> {
+            if (check.ready()) pick(false);
+        });
+        root.addView(choose);
+    }
+
+    private void showJoinGame(String code) {
+        root = baseLayout();
+        root.addView(label(T.s("On t'attendait !", "There you are!"), 34));
+        LinearLayout card = cardLayout();
+        card.addView(label(T.s("Ton pseudo", "Your nickname"), 20));
+        nicknameField = field(T.s("Ton pseudo", "Your nickname"));
+        card.addView(identityRow(nicknameField));
+        card.addView(label(T.s("Le code de la partie", "The code of the game"), 20));
+        codeField = field("ABC123");
+        codeField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        codeField.setLetterSpacing(0.2f);
+        codeField.setText(code);
+        card.addView(codeField);
+        card.addView(label(T.s("Demande-le à celui qui a créé la partie.", "Ask the person who created the game."), 15));
+        root.addView(card);
+        Button join = primaryButton(T.s("Rejoindre", "Join"));
+        join.setOnClickListener(v -> {
+            String wanted = codeField.getText().toString().trim().toUpperCase(Locale.US);
+            if (!hasNickname()) return;
+            if (wanted.isEmpty()) {
+                toast(T.s("Il manque le code de la partie.", "The code of the game is missing."));
+                return;
+            }
+            game.useAvatar(gameAvatar, profile.imageFile());
+            joinOnline(nicknameField.getText().toString().trim(), wanted, null);
+        });
+        root.addView(join);
+        addBack(root, this::showHome);
+        setScreen(root, Ui.LILAC);
+    }
+
+    /** Rooms that always keep the same code. The first member who comes opens the room, the others join it. */
+    private void showGroups() {
+        root = baseLayout();
+        root.addView(label(T.s("Mes groupes", "My groups"), 34));
+        root.addView(label(T.s("Le salon d'un groupe garde toujours le même code. Le premier arrivé fixe les règles.",
+                "The room of a group always keeps the same code. The first one there makes the rules."), 17));
+        LinearLayout who = cardLayout();
+        nicknameField = field(T.s("Ton pseudo", "Your nickname"));
+        who.addView(identityRow(nicknameField));
+        root.addView(who);
+        for (History.Group group : History.groups()) {
+            LinearLayout card = cardLayout();
+            card.addView(label(group.name, 24));
+            card.addView(label("Code " + group.code, 16));
+            Button enter = primaryButton(T.s("Entrer dans le salon", "Enter the room"));
+            enter.setOnClickListener(v -> {
+                if (!hasNickname()) return;
+                String nickname = nicknameField.getText().toString().trim();
+                String avatar = gameAvatar;
+                game.useAvatar(avatar, profile.imageFile());
+                joinOnline(nickname, group.code, () -> {
+                    showCreateGame(group.code, group.name);
+                    nicknameField.setText(nickname);
+                });
+            });
+            card.addView(enter);
+            Button remove = quietButton(T.s("Oublier ce groupe", "Forget this group"));
+            remove.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle(T.s("Oublier « " + group.name + " » ?", "Forget \"" + group.name + "\"?"))
+                    .setMessage(T.s("Il disparaît seulement de ton téléphone.", "It only disappears from your phone."))
+                    .setPositiveButton(T.s("Oublier", "Forget"), (dialog, which) -> {
+                        History.removeGroup(group.code);
+                        if (History.groups().isEmpty()) showHome(); else showGroups();
+                    })
+                    .setNegativeButton(T.s("Garder", "Keep"), null).show());
+            card.addView(remove);
+            root.addView(card);
+        }
+        addBack(root, this::showHome);
+        setScreen(root, Ui.GREEN);
+    }
+
+    private void joinOnline(String nickname, String code, Runnable missing) {
+        game.join(nickname, code, missing);
+    }
+
+    // ---- Choice of the photos
+
+    /** The game exists and its rules are known: only the photos are missing. */
+    void chooseMedia(JSONObject rules) {
+        newRules = null;
+        mediaCount = rules.optInt("media_count", 3);
+        poolCount = rules.optInt("pool_count");
+        videosAllowed = rules.optBoolean("videos");
+        selectedMedia.clear();
+        showMediaChoice();
+    }
+
+    private void showMediaChoice() {
+        root = baseLayout();
+        root.addView(label(T.s("Balance tes dossiers", "Spill your secrets"), 34));
+        LinearLayout card = cardLayout();
+        boolean surprise = poolCount > mediaCount;
+        int shown = surprise ? poolCount : mediaCount;
+        card.addView(label(surprise ? T.s(shown + " photos à proposer", shown + " photos to offer") : shown + " photos", 28));
+        card.addView(label(surprise
+                ? T.s("Le jeu en tirera " + mediaCount + " en secret, les autres restent sur ton téléphone. Tu pourras vérifier avant l'envoi.",
+                        "The game will secretly draw " + mediaCount + ", the others stay on your phone. You can check before sending.")
+                : T.s("C'est ce que tu mets en jeu. Tu pourras vérifier avant l'envoi.", "This is what you put at stake. You can check before sending."), 16));
+        if (videosAllowed) card.addView(label(T.s("Les vidéos comptent aussi : seules les 15 premières secondes sont envoyées.",
+                "Videos count too: only the first 15 seconds are sent."), 16));
+        root.addView(card);
+        addPickButtons(() -> true);
+        Button leave = quietButton(T.s("Quitter la partie", "Leave the game"));
+        leave.setOnClickListener(v -> game.confirmLeave());
+        root.addView(leave);
+        setScreen(root, Ui.LILAC);
+    }
+
+    private void pick(boolean random) {
+        pickAtRandom = random;
+        List<String> wanted = new ArrayList<>();
+        if (Build.VERSION.SDK_INT < 33) {
+            wanted.add("android.permission.READ_EXTERNAL_STORAGE");
+        } else {
+            wanted.add("android.permission.READ_MEDIA_IMAGES");
+            if (videosAllowed) wanted.add("android.permission.READ_MEDIA_VIDEO");
+        }
+        requestPermissions(wanted.toArray(new String[0]), REQUEST_MEDIA_PERMISSION);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != REQUEST_MEDIA_PERMISSION || results.length == 0) return;
+        // Without the videos, the photos are enough to play.
+        if (results[0] != 0) toast(T.s("L'accès aux photos est nécessaire pour jouer.", "Access to your photos is needed to play."));
+        else if (pickAtRandom) chooseRandomMedia();
+        else launchPicker();
     }
 
     private void launchPicker() {
-        String str;
-        Intent intent = new Intent("android.intent.action.OPEN_DOCUMENT");
-        intent.addCategory("android.intent.category.OPENABLE");
-        if (selectedMode() == 0) {
-            str = "image/*";
-        } else {
-            str = selectedMode() == ACTION_MANUAL_PICK ? "video/*" : "*/*";
-        }
-        intent.setType(str);
-        if ("*/*".equals(str)) {
-            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
-        }
-        intent.putExtra("android.intent.extra.ALLOW_MULTIPLE", true);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(videosAllowed ? "*/*" : "image/*");
+        if (videosAllowed) intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(intent, PICK_MEDIA);
     }
 
-    private String modeName() {
-        if (selectedMode() == 0) {
-            return "Photos uniquement";
+    @Override
+    protected void onActivityResult(int request, int result, Intent intent) {
+        super.onActivityResult(request, result, intent);
+        if (result != RESULT_OK || intent == null) return;
+        if (request == PICK_AVATAR && intent.getData() != null) importAvatar(intent.getData());
+        if (request != PICK_MEDIA) return;
+        List<Uri> chosen = new ArrayList<>();
+        if (intent.getClipData() != null) {
+            for (int i = 0; i < intent.getClipData().getItemCount(); i++) chosen.add(intent.getClipData().getItemAt(i).getUri());
+        } else if (intent.getData() != null) {
+            chosen.add(intent.getData());
         }
-        return selectedMode() == ACTION_MANUAL_PICK ? "Vidéos uniquement" : "Photos + vidéos";
+        useChosenMedia(chosen);
     }
 
-    Button primaryButton(String str) {
-        return new Ui.StickerButton(this, str, Ui.YELLOW);
+    private void useChosenMedia(List<Uri> chosen) {
+        List<MediaItem> items = new ArrayList<>();
+        int refused = 0;
+        for (Uri uri : chosen) {
+            String type = String.valueOf(getContentResolver().getType(uri)).toLowerCase(Locale.US);
+            boolean video = type.startsWith("video/");
+            if (video ? videosAllowed && duration(uri) <= Videos.MAX_SOURCE_MS && Videos.usable(this, uri) : type.startsWith("image/")) {
+                items.add(new MediaItem(uri, video));
+            } else {
+                refused++;
+            }
+        }
+        String detail = refused == 0 ? "" : T.s(" " + refused + " fichier(s) refusé(s) : vidéo de plus d'une minute, en 4K ou en HDR.",
+                " " + refused + " file(s) refused: video longer than a minute, 4K or HDR.");
+        if (poolCount > 0 ? items.size() <= mediaCount || items.size() > MAX_POOL : items.size() != mediaCount) {
+            toast((poolCount > 0
+                    ? T.s("Choisis entre " + (mediaCount + 1) + " et " + MAX_POOL + " photos, idéalement " + poolCount + ". Le jeu en tirera " + mediaCount + ".",
+                            "Choose between " + (mediaCount + 1) + " and " + MAX_POOL + " photos, ideally " + poolCount + ". The game will draw " + mediaCount + ".")
+                    : T.s("Il faut choisir exactement " + mediaCount + " photos.", "You must choose exactly " + mediaCount + " photos.")) + detail);
+            return;
+        }
+        selectedMedia.clear();
+        selectedMedia.addAll(items);
+        showMediaConfirmation();
+    }
+
+    private long duration(Uri uri) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(this, uri);
+            return Long.parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+        } catch (Exception unreadable) {
+            return Long.MAX_VALUE;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+                // Nothing left to close.
+            }
+        }
     }
 
     /** Limits the random draw according to the settings. */
@@ -412,151 +769,49 @@ public class MainActivity extends Activity {
         return filter;
     }
 
-    private ArrayList<MediaItem> queryMedia(boolean z) {
-        Uri contentUri;
-        String[] strArr;
-        ArrayList<MediaItem> arrayList = new ArrayList<>();
-        int i = Build.VERSION.SDK_INT;
-        if (z) {
-            contentUri = i >= 29 ? MediaStore.Video.Media.getContentUri("external") : MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-            strArr = new String[]{"_id", "duration"};
-        } else {
-            contentUri = i >= 29 ? MediaStore.Images.Media.getContentUri("external") : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-            strArr = new String[]{"_id"};
+    /** Whole gallery in a random order, the photos never played first. */
+    private List<MediaItem> gallery(boolean video) {
+        List<MediaItem> items = new ArrayList<>();
+        boolean recent = Build.VERSION.SDK_INT >= 29;
+        Uri source = video ? recent ? MediaStore.Video.Media.getContentUri("external") : MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                : recent ? MediaStore.Images.Media.getContentUri("external") : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        String filter = randomFilter() + (video ? " AND duration BETWEEN 1 AND " + Videos.MAX_SOURCE_MS
+                + " AND _size <= " + Videos.MAX_SOURCE_BYTES : "");
+        try (Cursor cursor = getContentResolver().query(source, new String[]{"_id"}, filter, null, null)) {
+            while (cursor != null && cursor.moveToNext()) items.add(new MediaItem(ContentUris.withAppendedId(source, cursor.getLong(0)), video));
+        } catch (RuntimeException refused) {
+            // No access to this kind of media.
         }
-        try {
-            Cursor cursorQuery = getContentResolver().query(contentUri, strArr,
-                    randomFilter() + (z ? " AND _size <= " + Videos.MAX_BYTES : ""), null, null);
-            if (cursorQuery == null) {
-                if (cursorQuery != null) {
-                    cursorQuery.close();
-                }
-                return arrayList;
-            }
-            try {
-                int columnIndexOrThrow = cursorQuery.getColumnIndexOrThrow("_id");
-                int columnIndex = z ? cursorQuery.getColumnIndex("duration") : -1;
-                while (cursorQuery.moveToNext()) {
-                    long j = cursorQuery.getLong(columnIndexOrThrow);
-                    long j2 = columnIndex >= 0 ? cursorQuery.getLong(columnIndex) : 0L;
-                    if (!z || (j2 > 0 && j2 <= 30000)) {
-                        arrayList.add(new MediaItem(ContentUris.withAppendedId(contentUri, j), z, j2));
-                    }
-                }
-                if (cursorQuery != null) {
-                    cursorQuery.close();
-                }
-                return arrayList;
-            } catch (Throwable th) {
-                if (cursorQuery != null) {
-                    try {
-                        cursorQuery.close();
-                    } catch (Throwable th2) {
-                        th.addSuppressed(th2);
-                    }
-                }
-                throw th;
-            }
-        } catch (Exception e) {
+        Collections.shuffle(items);
+        if (Settings.on(Settings.NO_REPEAT)) {
+            Set<String> played = Settings.played();
+            items.sort((a, b) -> Boolean.compare(played.contains(a.uri.toString()), played.contains(b.uri.toString())));
         }
-        return arrayList;
+        return items;
     }
 
-    private MediaItem readMedia(Uri uri) {
-        String type = getContentResolver().getType(uri);
-        boolean z = type != null && type.toLowerCase(Locale.US).startsWith("video/");
-        long duration = z ? getDuration(uri) : 0L;
-        try {
-            getContentResolver().takePersistableUriPermission(uri, ACTION_MANUAL_PICK);
-        } catch (Exception e) {
-        }
-        return new MediaItem(uri, z, duration);
-    }
-
-    private void requestMediaAccessAndContinue() {
-        if (Build.VERSION.SDK_INT < 33) {
-            if (checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") != 0) {
-                requestPermissions(new String[]{"android.permission.READ_EXTERNAL_STORAGE"}, REQUEST_MEDIA_PERMISSION);
-                return;
-            } else {
-                continueMediaAction();
-                return;
+    private void chooseRandomMedia() {
+        int wanted = Math.max(mediaCount, poolCount);
+        List<MediaItem> items = new ArrayList<>();
+        if (videosAllowed && !Settings.on(Settings.DATA_SAVER)) {
+            for (MediaItem item : gallery(true)) {
+                if (items.size() >= Math.max(1, wanted / 4)) break;
+                if (Videos.usable(this, item.uri)) items.add(item);
             }
         }
-        ArrayList arrayList = new ArrayList();
-        if (selectedMode() != ACTION_MANUAL_PICK) {
-            arrayList.add("android.permission.READ_MEDIA_IMAGES");
+        for (MediaItem item : gallery(false)) {
+            if (items.size() >= wanted) break;
+            items.add(item);
         }
-        if (selectedMode() != 0) {
-            arrayList.add("android.permission.READ_MEDIA_VIDEO");
+        // A small gallery offers what it has.
+        if (items.size() < mediaCount) {
+            toast(T.s("Pas assez de photos dans ta galerie.", "Not enough photos in your gallery."));
+            return;
         }
-        requestPermissions((String[]) arrayList.toArray(new String[0]), REQUEST_MEDIA_PERMISSION);
-    }
-
-    private int requiredPhotos() {
-        if (selectedMode() == 0) {
-            return selectedCount();
-        }
-        if (selectedMode() == ACTION_MANUAL_PICK) {
-            return 0;
-        }
-        return selectedCount() - requiredVideos();
-    }
-
-    private int requiredVideos() {
-        if (selectedMode() == 0) {
-            return 0;
-        }
-        return selectedMode() == ACTION_MANUAL_PICK ? selectedCount() : selectedCount() / ACTION_RANDOM_PICK;
-    }
-
-    private TextView scoreboardText() {
-        StringBuilder sb = new StringBuilder();
-        int i = 0;
-        while (i < this.demoPlayers.size()) {
-            int i2 = i + ACTION_MANUAL_PICK;
-            sb.append(i2).append(". ").append(this.demoPlayers.get(i)).append(" — ").append(this.demoScores.get(i)).append(" points");
-            if (i2 < this.demoPlayers.size()) {
-                sb.append("\n");
-            }
-            i = i2;
-        }
-        return label(sb.toString(), 17);
-    }
-
-    private TextView secondaryLabel(String str, int i) {
-        return label(str, i);
-    }
-
-    private int selectedCount() {
-        if (this.countSpinner != null && this.countSpinner.getSelectedItem() != null) {
-            return Integer.parseInt((String) this.countSpinner.getSelectedItem());
-        }
-        return currentMediaCount > 0 ? currentMediaCount : 3;
-    }
-
-    /** Photos to offer in the current game; 0 without a draw. Only for games with photos alone. */
-    private int poolCount() {
-        if (selectedMode() != 0) return 0;
-        if (countSpinner == null) return currentPoolCount;
-        return poolCheckBox.isChecked() ? Math.max(15, selectedCount() * 2) : 0;
-    }
-
-    /** What is really played: a secret draw when the player offered more photos than needed. */
-    private ArrayList<MediaItem> drawMedia() {
-        ArrayList<MediaItem> drawn = new ArrayList<>(selectedMedia);
-        if (drawn.size() > selectedCount()) {
-            Collections.shuffle(drawn, new java.security.SecureRandom());
-            drawn.subList(selectedCount(), drawn.size()).clear();
-        }
-        return drawn;
-    }
-
-    private int selectedMode() {
-        if (this.modeSpinner != null) return this.modeSpinner.getSelectedItemPosition();
-        if ("videos".equals(currentGameMode)) return ACTION_MANUAL_PICK;
-        if ("mixed".equals(currentGameMode)) return ACTION_RANDOM_PICK;
-        return 0;
+        Collections.shuffle(items);
+        selectedMedia.clear();
+        selectedMedia.addAll(items);
+        showMediaConfirmation();
     }
 
     private String selectionSummary() {
@@ -564,418 +819,94 @@ public class MainActivity extends Activity {
         for (MediaItem item : selectedMedia) if (item.video) videos++;
         int photos = selectedMedia.size() - videos;
         String photoText = photos + (photos > 1 ? " photos" : " photo");
-        String videoText = videos + (videos > 1 ? " vidéos" : " vidéo");
-        return videos == 0 ? photoText : photos == 0 ? videoText : photoText + " et " + videoText;
-    }
-
-    void setScreen(View view) {
-        setScreen(view, Ui.BLUE);
-    }
-
-    void setScreen(View view, int color) {
-        closePhoto();
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(true);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setBackground(new Ui.Sunburst(color));
-        scroll.addView(view);
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            return insets;
-        });
-        setContentView(scroll);
-        Window window = getWindow();
-        window.setStatusBarColor(color);
-        window.setNavigationBarColor(color);
-        window.getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-    }
-
-    @Override
-    protected void onDestroy() {
-        game.shutdown();
-        super.onDestroy();
-    }
-
-    @Override
-    protected void onStop() {
-        super.onStop();
-        game.flushUsage();
-    }
-
-    private void showCreateGame() {
-        this.root = baseLayout();
-        this.root.addView(label("À toi de fixer les règles", 32));
-
-        LinearLayout who = cardLayout();
-        who.addView(label("Ton pseudo", 20));
-        this.creatorNickname = field("Le boss final");
-        who.addView(identityRow(this.creatorNickname));
-        this.root.addView(who);
-
-        LinearLayout what = cardLayout();
-        what.addView(label("Combien de photos par joueur ?", 20));
-        // Photos only for now: videos would fill the free storage of the server.
-        this.modeSpinner = null;
-        this.currentGameMode = "photos";
-        ArrayList<String> counts = new ArrayList<>();
-        for (int i = 3; i <= 20; i++) counts.add(String.valueOf(i));
-        this.countSpinner = new Ui.Choice(this, counts.toArray(new String[0]), true);
-        this.countSpinner.setSelection(1);
-        what.addView(this.countSpinner);
-        this.poolCheckBox = new CheckBox(this);
-        poolCheckBox.setText("Garder la surprise");
-        Ui.styleBody(poolCheckBox, 18);
-        poolCheckBox.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.INK));
-        poolCheckBox.setMinHeight(dp(48));
-        poolCheckBox.setChecked(true);
-        what.addView(poolCheckBox);
-        TextView poolDetail = label("", 15);
-        what.addView(poolDetail);
-        Runnable describePool = () -> poolDetail.setText(poolCount() > 0
-                ? "Chacun propose " + poolCount() + " photos, le jeu en tire " + selectedCount() + " en secret."
-                : "Chacun choisit exactement les " + selectedCount() + " photos jouées.");
-        poolCheckBox.setOnCheckedChangeListener((box, checked) -> describePool.run());
-        countSpinner.setOnPick(position -> describePool.run());
-        describePool.run();
-        this.root.addView(what);
-
-        LinearLayout pace = cardLayout();
-        pace.addView(label("Temps pour répondre", 20));
-        this.responseSpinner = new Ui.Choice(this, new String[]{"10 s", "20 s", "30 s", "45 s", "60 s"}, false);
-        pace.addView(this.responseSpinner);
-        pace.addView(label("Pause entre deux manches", 20));
-        this.nextDelaySpinner = new Ui.Choice(this, new String[]{"1 s", "3 s", "5 s", "10 s"}, false);
-        pace.addView(this.nextDelaySpinner);
-        pace.addView(label("Qui lance la suite ?", 20));
-        this.progressionSpinner = new Ui.Choice(this, new String[]{"Tout seul", "Le chef", "Tout le monde"}, false);
-        pace.addView(this.progressionSpinner);
-        CheckBox checkBox = new CheckBox(this);
-        this.screenshotsCheckBox = checkBox;
-        checkBox.setText("Autoriser les captures d'écran");
-        Ui.styleBody(checkBox, 16);
-        checkBox.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.INK));
-        checkBox.setMinHeight(dp(48));
-        checkBox.setChecked(false);
-        pace.addView(checkBox);
-        this.root.addView(pace);
-        if (Settings.on(Settings.REMEMBER_RULES)) {
-            countSpinner.setSelection(Settings.number("rule_count", 1));
-            responseSpinner.setSelection(Settings.number("rule_time", 0));
-            nextDelaySpinner.setSelection(Settings.number("rule_delay", 0));
-            progressionSpinner.setSelection(Settings.number("rule_next", 0));
-            checkBox.setChecked(Settings.on("rule_screenshots"));
-            poolCheckBox.setChecked(Settings.on(Settings.POOL));
-        }
-
-        this.root.addView(label("Et maintenant, tes médias", 24));
-        Button random = primaryButton("Tirer au hasard (même pas peur)");
-        random.setOnClickListener(this::m1x3e844194);
-        this.root.addView(random);
-        Button pick = button("Choisir moi-même");
-        pick.setOnClickListener(this::m0x850cb3f5);
-        this.root.addView(pick);
-        Button back = quietButton("Retour");
-        back.setOnClickListener(v -> showHome());
-        this.root.addView(back);
-        setScreen(this.root, Ui.BLUE);
-    }
-
-    private void showDemoFinalRanking() {
-        this.demoHandler.removeCallbacks(this.demoTick);
-        LinearLayout linearLayoutBaseLayout = baseLayout();
-        this.root = linearLayoutBaseLayout;
-        linearLayoutBaseLayout.addView(label("Classement final", 29));
-        this.root.addView(label("Score total", 18));
-        this.root.addView(scoreboardText());
-
-        Button button = button("Rejouer la démonstration");
-        button.setOnClickListener(new MainActivity$$ExternalSyntheticLambda0(this));
-        this.root.addView(button);
-        Button button2 = button("Retour à l'accueil");
-        button2.setOnClickListener(new MainActivity$$ExternalSyntheticLambda1(this));
-        this.root.addView(button2);
-        setScreen(this.root);
-    }
-
-    private void showDemoQuestion() {
-        if (this.demoQuestionIndex >= Math.max(3, selectedCount())) {
-            showDemoFinalRanking();
-            return;
-        }
-        this.demoHandler.removeCallbacks(this.demoTick);
-        LinearLayout linearLayoutBaseLayout = baseLayout();
-        this.root = linearLayoutBaseLayout;
-        linearLayoutBaseLayout.addView(label("Démonstration locale — manche " + (this.demoQuestionIndex + ACTION_MANUAL_PICK), 25));
-        this.root.addView(label("Média de démonstration #" + (this.demoQuestionIndex + ACTION_MANUAL_PICK), 22));
-        this.root.addView(label("À qui appartient ce média ?", 17));
-        TextView textViewLabel = label("Temps restant : " + this.demoResponseSeconds + " s", 20);
-        this.demoTimerView = textViewLabel;
-        textViewLabel.setTextColor(Color.rgb(255, 210, 80));
-        this.root.addView(this.demoTimerView);
-        LinearLayout linearLayout = new LinearLayout(this);
-        linearLayout.setOrientation(ACTION_MANUAL_PICK);
-        for (int i = 0; i < this.demoPlayers.size(); i += ACTION_MANUAL_PICK) {
-            final int playerIndex = i;
-            Button button = button(this.demoPlayers.get(i));
-            button.setOnClickListener(new View.OnClickListener() {
-                @Override // android.view.View.OnClickListener
-                public final void onClick(View view) {
-                    MainActivity.this.m3xa98c853a(playerIndex, view);
-                }
-            });
-            linearLayout.addView(button);
-        }
-        this.root.addView(linearLayout);
-        TextView textViewLabel2 = label("La réponse est définitive. Le score dépend de la rapidité.", 14);
-        textViewLabel2.setTextColor(Color.rgb(182, 194, 190));
-        this.root.addView(textViewLabel2);
-        setScreen(this.root);
-        long jCurrentTimeMillis = System.currentTimeMillis();
-        this.demoQuestionStartedAt = jCurrentTimeMillis;
-        this.demoQuestionDeadline = jCurrentTimeMillis + (((long) this.demoResponseSeconds) * 1000);
-        this.demoHandler.post(this.demoTick);
-    }
-
-    private void showDemoResult(int i, int i2) {
-        if (i >= 0 && i2 > 0) {
-            ArrayList<Integer> arrayList = this.demoScores;
-            arrayList.set(i, Integer.valueOf(arrayList.get(i).intValue() + i2));
-        }
-        LinearLayout linearLayoutBaseLayout = baseLayout();
-        this.root = linearLayoutBaseLayout;
-        linearLayoutBaseLayout.addView(label("Résultat de la manche", 27));
-        this.root.addView(label("La bonne réponse était : Camille", 20));
-        if (i < 0) {
-            this.root.addView(label("Temps de réponse dépassé", 17));
-        } else if (i2 > 0) {
-            this.root.addView(label("Bonne réponse : +" + i2 + " points", 18));
-        } else {
-            this.root.addView(label("Mauvaise réponse : +0 point", 18));
-        }
-        this.root.addView(label("Score actuel", 19));
-        this.root.addView(scoreboardText(), new LinearLayout.LayoutParams(-1, -2));
-        Button button = button("Manche suivante");
-        button.setOnClickListener(new View.OnClickListener() {
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view) {
-                MainActivity.this.m4x71b684e3(view);
-            }
-        });
-        this.root.addView(button);
-        setScreen(this.root);
-    }
-
-    /** Asked once per launch. Without an answer, the app simply says nothing. */
-    private void checkUpdate() {
-        new Thread(() -> {
-            try {
-                JSONObject latest = GameServer.request("GET", "/version", "none", null);
-                int installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
-                if (latest.optInt("code") <= installed) return;
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    update = latest;
-                    refreshHome();
-                });
-            } catch (Exception offline) {
-                // Asked again at the next launch.
-            }
-        }).start();
-    }
-
-    private void showUpdate() {
-        // The personal build has another signature: Android would refuse the public file.
-        String url = OwnerGauge.PERSONAL || update.isNull("url") ? "" : update.optString("url");
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-                .setTitle("Version " + update.optString("name") + " disponible")
-                .setMessage(url.isEmpty() ? "Demande le nouveau fichier à la personne qui t'a donné le jeu, puis installe-le par-dessus. Ton profil et tes réglages sont conservés."
-                        : "Télécharge le fichier, puis installe-le par-dessus. Ton profil et tes réglages sont conservés.")
-                .setNegativeButton("Plus tard", null);
-        if (url.startsWith("https://")) {
-            dialog.setPositiveButton("Télécharger", (d, which) -> {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-                } catch (android.content.ActivityNotFoundException noBrowser) {
-                    Toast.makeText(this, "Aucun navigateur trouvé.", Toast.LENGTH_LONG).show();
-                }
-            });
-        }
-        dialog.show();
-    }
-
-    void refreshHome() {
-        if (homeShown) showHome();
-    }
-
-    void showHome() {
-        this.joiningExistingGame = false;
-        this.selectedMedia.clear();
-        this.root = baseLayout();
-        homeShown = true;
-        this.root.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-
-        LinearLayout corner = new LinearLayout(this);
-        corner.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        corner.setPadding(dp(6), dp(4), dp(16), dp(8));
-        corner.setBackground(new Ui.Sticker(Ui.PAPER, 26, 4));
-        corner.setContentDescription("Mon profil");
-        corner.setOnClickListener(v -> showProfile());
-        corner.addView(avatarView(profile.avatar()), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView name = Ui.title(this, profile.exists() ? profile.nickname() : "Mon profil", 17);
-        name.setSingleLine(true);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        name.setMaxWidth(dp(130));
-        name.setPadding(dp(8), 0, 0, 0);
-        corner.addView(name);
-        TextView settings = Ui.title(this, "Réglages", 17);
-        settings.setGravity(android.view.Gravity.CENTER);
-        settings.setPadding(dp(16), 0, dp(16), dp(4));
-        settings.setBackground(new Ui.Sticker(Ui.PAPER, 26, 4));
-        settings.setOnClickListener(v -> new SettingsScreen(this).show());
-        LinearLayout top = new LinearLayout(this);
-        top.setBaselineAligned(false);
-        top.addView(settings, new LinearLayout.LayoutParams(-2, dp(56)));
-        top.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1));
-        top.addView(corner, new LinearLayout.LayoutParams(-2, dp(56)));
-        this.root.addView(top, new LinearLayout.LayoutParams(-1, -2));
-
-        this.root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1));
-        this.root.addView(new Ui.Logo(this), new LinearLayout.LayoutParams(-1, -2));
-        TextView tagline = Ui.text(this, "Une photo sort. Qui va avoir honte ?", 18);
-        tagline.setGravity(android.view.Gravity.CENTER);
-        tagline.setPadding(0, dp(4), 0, dp(14));
-        this.root.addView(tagline);
-        int width = getResources().getDisplayMetrics().widthPixels;
-        int height = getResources().getDisplayMetrics().heightPixels;
-        int size = (int) Math.min(width * 0.82f, height * 0.37f);
-        Ui.Wheel wheel = new Ui.Wheel(this);
-        this.root.addView(wheel, new LinearLayout.LayoutParams(size, size + dp(16)));
-        Ui.pop(wheel, 0);
-        this.root.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(18)));
-        if (update != null) {
-            TextView notice = Ui.text(this, "Version " + update.optString("name") + " disponible", 16);
-            notice.setGravity(android.view.Gravity.CENTER);
-            notice.setMinHeight(dp(48));
-            notice.setPadding(dp(16), dp(6), dp(16), dp(8));
-            notice.setBackground(new Ui.Sticker(Ui.GREEN, 14, 0));
-            notice.setOnClickListener(v -> showUpdate());
-            LinearLayout.LayoutParams noticeParams = new LinearLayout.LayoutParams(-2, -2);
-            noticeParams.bottomMargin = dp(10);
-            this.root.addView(notice, noticeParams);
-        }
-        if (game.savedCode() != null) {
-            Button resume = primaryButton("Reprendre ma partie");
-            resume.setTextSize(22);
-            resume.setOnClickListener(v -> {
-                if (game.savedCode() == null) return;
-                game.useAvatar(profile.avatar(), profile.imageFile());
-                joinOnline(game.savedNickname(), game.savedCode());
-            });
-            this.root.addView(resume);
-        }
-        Button create = new Ui.StickerButton(this, "Créer une partie", Ui.PINK);
-        create.setTextSize(22);
-        create.setOnClickListener(v -> showCreateGame());
-        this.root.addView(create);
-        Button join = button("Rejoindre une partie");
-        join.setTextSize(22);
-        join.setOnClickListener(v -> showJoinGame());
-        this.root.addView(join);
-        OwnerGauge.attach(this, game, this.root);
-        this.root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1));
-        setScreen(this.root, Ui.YELLOW);
-    }
-
-    private void showJoinGame() {
-        this.root = baseLayout();
-        this.root.addView(label("On t'attendait !", 34));
-        LinearLayout card = cardLayout();
-        card.addView(label("Ton pseudo", 20));
-        this.joinNicknameField = field("Ton pseudo");
-        card.addView(identityRow(this.joinNicknameField));
-        card.addView(label("Le code de la partie", 20));
-        this.joinCodeField = field("ABC123");
-        this.joinCodeField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        this.joinCodeField.setLetterSpacing(0.2f);
-        card.addView(this.joinCodeField);
-        card.addView(label("Demande-le à celui qui a créé la partie.", 15));
-        this.root.addView(card);
-        Button join = primaryButton("Rejoindre");
-        join.setOnClickListener(this::m7x62dc5687);
-        this.root.addView(join);
-        Button back = quietButton("Retour");
-        back.setOnClickListener(v -> showHome());
-        this.root.addView(back);
-        setScreen(this.root, Ui.LILAC);
+        String videoText = videos + (videos > 1 ? T.s(" vidéos", " videos") : T.s(" vidéo", " video"));
+        return videos == 0 ? photoText : photos == 0 ? videoText : photoText + T.s(" et ", " and ") + videoText;
     }
 
     private void showMediaConfirmation() {
-        this.root = baseLayout();
-        this.root.addView(label("Alors, t'assumes ?", 34));
-        boolean surprise = selectedMedia.size() > selectedCount();
-        this.selectionStatus = label(selectionSummary() + (surprise ? " proposées, seulement " + selectedCount()
-                + " seront jouées. Même toi, tu ne sauras pas lesquelles. Les autres restent sur ton téléphone."
-                : ". Touche pour voir en grand."), 17);
-        this.root.addView(this.selectionStatus);
+        root = baseLayout();
+        root.addView(label(T.s("Alors, t'assumes ?", "So, no regrets?"), 34));
+        boolean surprise = selectedMedia.size() > mediaCount;
+        root.addView(label(selectionSummary() + (surprise
+                ? T.s(" en réserve, seulement " + mediaCount + " seront jouées. Même toi, tu ne sauras pas lesquelles. Les autres ne servent qu'en secours, pour départager ou remplacer un fichier illisible.",
+                        " in reserve, only " + mediaCount + " will be played. Even you won't know which. The others are only spares, for a tiebreak or to replace an unreadable file.")
+                : T.s(". Touche pour voir en grand.", ". Tap to see it full screen.")), 17));
         int columns = selectedMedia.size() > 4 ? 3 : 2;
         LinearLayout row = null;
         for (int i = 0; i < selectedMedia.size(); i++) {
             if (i % columns == 0) {
                 row = new LinearLayout(this);
                 row.setClipChildren(false);
-                this.root.addView(row);
+                root.addView(row);
             }
             addPreview(row, selectedMedia.get(i), i, columns);
         }
-        for (int i = selectedMedia.size(); i % columns != 0; i++) {
-            row.addView(new Space(this), Ui.params(0, 1, 1, dp(5)));
-        }
-        this.root.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(10)));
-        Button send = primaryButton("J'assume, on envoie !");
-        send.setOnClickListener(this::m9xb59b957d);
-        this.root.addView(send);
-        Button again = button("Relancer le hasard");
-        again.setOnClickListener(this::m8xfc2407de);
-        this.root.addView(again);
-        Button pick = button("Choisir moi-même");
-        pick.setOnClickListener(this::m10x6f13231c);
-        this.root.addView(pick);
-        TextView warning = label("Une fois envoyées, plus moyen de les changer.", 15);
-        warning.setGravity(android.view.Gravity.CENTER);
-        this.root.addView(warning);
-        Button leave = quietButton(joiningExistingGame ? "Quitter la partie" : "Tout annuler");
+        for (int i = selectedMedia.size(); i % columns != 0; i++) row.addView(new Space(this), Ui.params(0, 1, 1, dp(5)));
+        root.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(10)));
+        Button send = primaryButton(T.s("J'assume, on envoie !", "No regrets, send!"));
+        send.setOnClickListener(v -> sendMedia());
+        root.addView(send);
+        Button again = button(T.s("Relancer le hasard", "Shuffle again"));
+        again.setOnClickListener(v -> pick(true));
+        root.addView(again);
+        Button choose = button(T.s("Choisir moi-même", "Choose myself"));
+        choose.setOnClickListener(v -> pick(false));
+        root.addView(choose);
+        TextView warning = label(T.s("Une fois envoyées, plus moyen de les changer.", "Once sent, there is no way to change them."), 15);
+        warning.setGravity(Gravity.CENTER);
+        root.addView(warning);
+        Button leave = quietButton(newRules == null ? T.s("Quitter la partie", "Leave the game") : T.s("Tout annuler", "Cancel everything"));
         leave.setOnClickListener(v -> {
-            if (joiningExistingGame) game.confirmLeave(); else showHome();
+            if (newRules == null) game.confirmLeave(); else showHome();
         });
-        this.root.addView(leave);
-        setScreen(this.root, Ui.PINK);
+        root.addView(leave);
+        setScreen(root, Ui.PINK);
     }
 
-    private int spinnerNumber(Ui.Choice spinner, int fallback) {
-        if (spinner == null || spinner.getSelectedItem() == null) return fallback;
-        return Integer.parseInt(((String) spinner.getSelectedItem()).split(" ")[0]);
+    private void addPreview(LinearLayout row, MediaItem item, int index, int columns) {
+        int size = getResources().getDisplayMetrics().widthPixels / columns;
+        FrameLayout polaroid = new FrameLayout(this);
+        polaroid.setBackground(new Ui.Sticker(Color.WHITE, 6, 0));
+        polaroid.setPadding(dp(7), dp(7), dp(7), dp(24));
+        polaroid.setContentDescription((item.video ? T.s("Vidéo ", "Video ") : "Photo ") + (index + 1) + T.s(", voir en grand", ", see full screen"));
+        polaroid.setOnClickListener(v -> showMediaPreview(item));
+        polaroid.setRotation(new float[]{-2.5f, 1.8f, -1.2f, 2.6f}[index % 4]);
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setBackgroundColor(Ui.INK);
+        polaroid.addView(image, new FrameLayout.LayoutParams(-1, size - dp(24)));
+        if (item.video) {
+            TextView badge = Ui.title(this, T.s("Vidéo", "Video"), 14);
+            Ui.sticker(badge, Ui.YELLOW, 10, 0);
+            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+            polaroid.addView(badge, new FrameLayout.LayoutParams(-2, -2));
+        }
+        row.addView(polaroid, Ui.params(0, -2, 1, dp(5)));
+        Ui.pop(polaroid, index * 45);
+        new Thread(() -> {
+            try {
+                Bitmap bitmap = Build.VERSION.SDK_INT >= 29 ? getContentResolver().loadThumbnail(item.uri, new Size(size, size), null)
+                        : item.video ? null : MediaStore.Images.Media.getBitmap(getContentResolver(), item.uri);
+                runOnUiThread(() -> image.setImageBitmap(bitmap));
+            } catch (Exception ignored) {
+                // The frame stays dark.
+            }
+        }).start();
     }
 
-    private void createOnlineGame(ArrayList<MediaItem> drawn) {
-        String nickname = creatorNickname.getText().toString().trim();
-        int progressionIndex = progressionSpinner.getSelectedItemPosition();
-        String progression = progressionIndex == 0 ? "automatic"
-                : (progressionIndex == 1 ? "host_controlled" : "all_confirm");
+    /** The order is the draw: the first ones are played, the next ones are spares. */
+    private void sendMedia() {
+        List<MediaItem> drawn = new ArrayList<>(selectedMedia);
+        Collections.shuffle(drawn, new java.security.SecureRandom());
+        if (newRules == null) {
+            game.sendMedia(drawn, mediaCount);
+            return;
+        }
         game.useAvatar(gameAvatar, profile.imageFile());
-        Settings.set("rule_count", countSpinner.getSelectedItemPosition());
-        Settings.set("rule_time", responseSpinner.getSelectedItemPosition());
-        Settings.set("rule_delay", nextDelaySpinner.getSelectedItemPosition());
-        Settings.set("rule_next", progressionSpinner.getSelectedItemPosition());
-        Settings.set("rule_screenshots", screenshotsCheckBox.isChecked());
-        Settings.set(Settings.POOL, poolCheckBox.isChecked());
-        game.create(nickname, selectedCount(), poolCount(), spinnerNumber(responseSpinner, 20),
-                spinnerNumber(nextDelaySpinner, 3), progression, screenshotsCheckBox.isChecked(), drawn);
+        game.create(nicknameField.getText().toString().trim(), newRules, groupCode, drawn, mediaCount);
     }
+
+    // ---- Profile
 
     private static int monsterIndex(String avatar) {
         return avatar.startsWith("monster:") ? Integer.parseInt(avatar.substring(8)) : 0;
@@ -987,17 +918,27 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    static String randomNickname() {
+        String[] who = {T.s("Patate", "Potato"), T.s("Poulpe", "Octopus"), "Ninja", T.s("Cornichon", "Pickle"),
+            T.s("Licorne", "Unicorn"), "Panda", T.s("Moustache", "Moustache"), T.s("Raclette", "Waffle"), T.s("Flamant", "Flamingo"),
+            T.s("Mamie", "Granny"), T.s("Pigeon", "Pigeon"), T.s("Chaussette", "Sock")};
+        String[] how = {"turbo", T.s("cosmique", "of doom"), T.s("fantôme", "in space"), T.s("atomique", "atomic"), "express",
+            T.s("en slip", "in pants"), T.s("suprême", "supreme"), "3000", T.s("magique", "magic"), T.s("du futur", "from 2099")};
+        Random random = new Random();
+        return who[random.nextInt(who.length)] + " " + how[random.nextInt(how.length)];
+    }
+
     /** Nickname field with its avatar: from the profile, or a random monster that changes on tap. */
     private View identityRow(EditText nickname) {
         LinearLayout row = new LinearLayout(this);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         gameAvatar = profile.exists() ? profile.avatar() : "monster:" + Ui.randomMonster();
         Ui.Avatar avatar = avatarView(gameAvatar);
         if (!profile.exists()) {
             avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            avatar.setContentDescription("Changer de monstre");
+            avatar.setContentDescription(T.s("Changer de monstre", "Change monster"));
             avatar.setOnClickListener(v -> {
-                int next = (monsterIndex(gameAvatar) + 1 + new java.util.Random().nextInt(Ui.MONSTERS - 1)) % Ui.MONSTERS;
+                int next = (monsterIndex(gameAvatar) + 1 + new Random().nextInt(Ui.MONSTERS - 1)) % Ui.MONSTERS;
                 gameAvatar = "monster:" + next;
                 avatar.setMonster(next);
                 Ui.pop(avatar, 0);
@@ -1007,39 +948,53 @@ public class MainActivity extends Activity {
         nickname.setText(profile.nickname());
         limitNickname(nickname);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(58), 1);
-        params.setMargins(dp(10), dp(4), 0, dp(4));
+        params.setMargins(dp(10), dp(4), dp(8), dp(4));
         row.addView(nickname, params);
+        row.addView(dice(nickname), new LinearLayout.LayoutParams(dp(52), dp(52)));
         return row;
     }
 
+    private TextView dice(EditText nickname) {
+        TextView dice = Ui.text(this, "🎲", 24);
+        dice.setGravity(Gravity.CENTER);
+        Ui.sticker(dice, Ui.YELLOW, 14, 0);
+        dice.setContentDescription(T.s("Pseudo au hasard", "Random nickname"));
+        dice.setOnClickListener(v -> nickname.setText(randomNickname()));
+        return dice;
+    }
+
     private static void limitNickname(EditText field) {
-        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
     }
 
     private void showProfile() {
-        this.root = baseLayout();
-        this.root.addView(label("Montre ta tête", 34));
+        root = baseLayout();
+        root.addView(label(T.s("Montre ta tête", "Show your face"), 34));
         draftAvatar = profile.exists() ? profile.avatar() : "monster:" + Ui.randomMonster();
         draftImage = null;
 
         LinearLayout card = cardLayout();
-        card.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
         profilePreview = avatarView(draftAvatar);
         card.addView(profilePreview, new LinearLayout.LayoutParams(dp(132), dp(132)));
-        EditText nickname = field("Ton pseudo");
+        EditText nickname = field(T.s("Ton pseudo", "Your nickname"));
         nickname.setText(profile.nickname());
         limitNickname(nickname);
-        nickname.setGravity(android.view.Gravity.CENTER);
-        ((LinearLayout.LayoutParams) nickname.getLayoutParams()).topMargin = dp(12);
-        card.addView(nickname);
-        this.root.addView(card);
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(0, dp(58), 1);
+        wide.setMargins(0, dp(12), dp(8), dp(12));
+        line.addView(nickname, wide);
+        line.addView(dice(nickname), new LinearLayout.LayoutParams(dp(52), dp(52)));
+        card.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(card);
 
         LinearLayout choices = cardLayout();
-        choices.addView(label("Choisis ton monstre", 20));
+        choices.addView(label(T.s("Choisis ton monstre", "Choose your monster"), 20));
         profileTiles.clear();
         LinearLayout row = null;
         for (int i = 0; i < Ui.MONSTERS; i++) {
-            if (i % 5 == 0) {
+            if (i % 4 == 0) {
                 row = new LinearLayout(this);
                 choices.addView(row);
             }
@@ -1048,7 +1003,7 @@ public class MainActivity extends Activity {
             int inset = dp(5);
             tile.setPadding(inset, inset, inset, inset);
             tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            tile.setContentDescription("Monstre " + (i + 1));
+            tile.setContentDescription(T.s("Monstre ", "Monster ") + (i + 1));
             tile.setOnClickListener(v -> {
                 draftAvatar = "monster:" + index;
                 draftImage = null;
@@ -1057,10 +1012,10 @@ public class MainActivity extends Activity {
                 showSelectedMonster();
             });
             profileTiles.add(tile);
-            row.addView(tile, Ui.params(0, dp(60), 1, dp(2)));
+            row.addView(tile, Ui.params(0, dp(68), 1, dp(2)));
         }
         showSelectedMonster();
-        Button importButton = button("Importer une image");
+        Button importButton = button(T.s("Importer une image", "Import a picture"));
         importButton.setOnClickListener(v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1068,13 +1023,19 @@ public class MainActivity extends Activity {
             startActivityForResult(intent, PICK_AVATAR);
         });
         choices.addView(importButton);
-        this.root.addView(choices);
+        root.addView(choices);
 
-        Button save = primaryButton("Enregistrer");
+        LinearLayout stats = cardLayout();
+        stats.addView(label(T.s("Mes statistiques", "My statistics"), 20));
+        stats.addView(label(History.describe(), 16));
+        stats.addView(label(T.s("Elles restent sur ce téléphone.", "They stay on this phone."), 14));
+        root.addView(stats);
+
+        Button save = primaryButton(T.s("Enregistrer", "Save"));
         save.setOnClickListener(v -> {
             String name = nickname.getText().toString().trim();
             if (name.isEmpty()) {
-                Toast.makeText(this, "Il manque ton pseudo.", Toast.LENGTH_SHORT).show();
+                toast(T.s("Il manque ton pseudo.", "Your nickname is missing."));
                 nickname.requestFocus();
                 return;
             }
@@ -1082,46 +1043,40 @@ public class MainActivity extends Activity {
                 profile.save(name, draftAvatar, draftImage);
                 showHome();
             } catch (Exception error) {
-                Toast.makeText(this, "Impossible d'enregistrer le profil.", Toast.LENGTH_LONG).show();
+                toast(T.s("Impossible d'enregistrer le profil.", "The profile could not be saved."));
             }
         });
-        this.root.addView(save);
-        Button back = quietButton("Retour");
-        back.setOnClickListener(v -> showHome());
-        this.root.addView(back);
+        root.addView(save);
+        addBack(root, this::showHome);
         if (profile.exists()) {
-            Button delete = quietButton("Supprimer mon profil");
+            Button delete = quietButton(T.s("Supprimer mon profil", "Delete my profile"));
             delete.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("Supprimer ton profil ?")
-                    .setMessage("Ton pseudo et ton avatar seront effacés de ce téléphone.")
-                    .setPositiveButton("Supprimer", (dialog, which) -> {
+                    .setTitle(T.s("Supprimer ton profil ?", "Delete your profile?"))
+                    .setMessage(T.s("Ton pseudo et ton avatar seront effacés de ce téléphone.", "Your nickname and avatar will be erased from this phone."))
+                    .setPositiveButton(T.s("Supprimer", "Delete"), (dialog, which) -> {
                         profile.clear();
                         showHome();
                     })
-                    .setNegativeButton("Garder", null)
+                    .setNegativeButton(T.s("Garder", "Keep"), null)
                     .show());
-            this.root.addView(delete);
+            root.addView(delete);
         }
-        setScreen(this.root, Ui.GREEN);
+        setScreen(root, Ui.GREEN);
     }
 
     private void showSelectedMonster() {
         for (int i = 0; i < profileTiles.size(); i++) {
             boolean selected = draftAvatar.equals("monster:" + i);
             profileTiles.get(i).setSelected(selected);
-            profileTiles.get(i).setBackground(selected ? new Ui.Sticker(Color.WHITE, 14, 0) : null);
+            profileTiles.get(i).setBackground(selected ? new Ui.Sticker(Ui.FIELD, 14, 0) : null);
         }
     }
 
     private void importAvatar(Uri uri) {
         new Thread(() -> {
-            java.io.File copy = null;
+            File copy = null;
             try {
-                copy = java.io.File.createTempFile("avatar", ".tmp", getCacheDir());
-                try (java.io.InputStream input = getContentResolver().openInputStream(uri);
-                        java.io.OutputStream output = new java.io.FileOutputStream(copy)) {
-                            GameServer.copy(input, output);
-                        }
+                copy = copyOf(uri, "avatar");
                 Bitmap square = Photos.square(Photos.decode(copy, 1600), 512);
                 runOnUiThread(() -> {
                     if (profilePreview == null) return;
@@ -1132,319 +1087,10 @@ public class MainActivity extends Activity {
                     showSelectedMonster();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> Toast.makeText(this, "Cette image est illisible.", Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> toast(T.s("Cette image est illisible.", "This picture cannot be read.")));
             } finally {
                 if (copy != null) copy.delete();
             }
         }).start();
-    }
-
-    private void showJoinMediaChoice() {
-        this.root = baseLayout();
-        this.root.addView(label("Balance tes dossiers", 34));
-        int videos = requiredVideos();
-        int photos = requiredPhotos();
-        String wanted = videos == 0 ? photos + " photos" : photos == 0 ? videos + " vidéos" : photos + " photos et " + videos + " vidéos";
-        LinearLayout card = cardLayout();
-        boolean surprise = poolCount() > selectedCount();
-        card.addView(label(surprise ? poolCount() + " photos à proposer" : wanted, 28));
-        card.addView(label(surprise ? "Le jeu en tirera " + photos + " en secret, les autres restent sur ton téléphone. Tu pourras vérifier avant l'envoi."
-                : "C'est ce que tu mets en jeu. Tu pourras vérifier avant l'envoi.", 16));
-        this.root.addView(card);
-        Button random = primaryButton("Tirer au hasard (même pas peur)");
-        random.setOnClickListener(v -> {
-            pendingMediaAction = ACTION_RANDOM_PICK;
-            requestMediaAccessAndContinue();
-        });
-        this.root.addView(random);
-        Button pick = button("Choisir moi-même");
-        pick.setOnClickListener(v -> {
-            pendingMediaAction = ACTION_MANUAL_PICK;
-            requestMediaAccessAndContinue();
-        });
-        this.root.addView(pick);
-        Button leave = quietButton("Quitter la partie");
-        leave.setOnClickListener(v -> game.confirmLeave());
-        this.root.addView(leave);
-        setScreen(this.root, Ui.LILAC);
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (game.inGame()) {
-            game.confirmLeave();
-        } else if (!homeShown) {
-            showHome();
-        } else {
-            super.onBackPressed();
-        }
-    }
-
-    private void showWaitingScreen() {
-        LinearLayout linearLayoutBaseLayout = baseLayout();
-        this.root = linearLayoutBaseLayout;
-        linearLayoutBaseLayout.addView(label("En attente des autres joueurs", 26));
-        this.root.addView(label("Ta sélection est validée définitivement.", 16));
-        this.root.addView(label("Configuration : " + modeName() + ", " + selectedCount() + " média(s) par joueur.", 15));
-
-        Button button = button("Lancer une démonstration locale");
-        button.setOnClickListener(new MainActivity$$ExternalSyntheticLambda0(this));
-        this.root.addView(button);
-        Button button2 = button("Retour à l'accueil");
-        button2.setOnClickListener(new MainActivity$$ExternalSyntheticLambda1(this));
-        this.root.addView(button2);
-        setScreen(this.root);
-    }
-
-
-
-    private void startDemo() {
-        this.demoPlayers.clear();
-        this.demoScores.clear();
-        String localNickname = creatorNickname == null ? "Moi" : creatorNickname.getText().toString().trim();
-        if (localNickname.isEmpty()) localNickname = "Moi";
-        this.demoPlayers.add(localNickname);
-        this.demoPlayers.add("Camille");
-        this.demoPlayers.add("Sam");
-        for (int i = 0; i < this.demoPlayers.size(); i += ACTION_MANUAL_PICK) {
-            this.demoScores.add(0);
-        }
-        this.demoQuestionIndex = 0;
-        Ui.Choice spinner = this.responseSpinner;
-        this.demoResponseSeconds = spinner == null ? 20 : Integer.parseInt(((String) spinner.getSelectedItem()).split(" ")[0]);
-        showDemoQuestion();
-    }
-
-
-
-
-
-    private boolean validType(MediaItem mediaItem) {
-        if (selectedMode() == 0) {
-            return !mediaItem.video;
-        }
-        if (selectedMode() == ACTION_MANUAL_PICK) {
-            return mediaItem.video;
-        }
-        return true;
-    }
-
-    private void validateAndShowSelection(ArrayList<MediaItem> arrayList, boolean z) {
-        StringBuilder sbAppend;
-        String str;
-        ArrayList arrayList2 = new ArrayList();
-        int i = 0;
-        int i2 = 0;
-        for (MediaItem mediaItem : arrayList) {
-            if (validType(mediaItem)) {
-                if (!mediaItem.video || (mediaItem.durationMs > 0 && mediaItem.durationMs <= 30000
-                        && Videos.usable(this, mediaItem.uri))) {
-                            arrayList2.add(mediaItem);
-                        } else {
-                            i2 += ACTION_MANUAL_PICK;
-                        }
-            }
-        }
-        int iSelectedCount = selectedCount();
-        if (poolCount() > 0) {
-            if (arrayList2.size() <= iSelectedCount || arrayList2.size() > MAX_POOL) {
-                Toast.makeText(this, "Choisis entre " + (iSelectedCount + 1) + " et " + MAX_POOL + " photos, idéalement "
-                        + poolCount() + ". Le jeu en tirera " + iSelectedCount + ".", Toast.LENGTH_LONG).show();
-                return;
-            }
-            selectedMedia.clear();
-            selectedMedia.addAll(arrayList2);
-            showMediaConfirmation();
-            return;
-        }
-        if (arrayList2.size() != iSelectedCount) {
-            str = i2 > 0 ? " " + i2 + " vidéo(s) refusée(s) : 30 secondes et 50 Mo maximum, format courant." : "";
-            sbAppend = new StringBuilder().append("Il faut sélectionner exactement ").append(iSelectedCount).append(" média(s).");
-        } else {
-            Iterator it = arrayList2.iterator();
-            while (it.hasNext()) {
-                if (((MediaItem) it.next()).video) {
-                    i += ACTION_MANUAL_PICK;
-                }
-            }
-            int size = arrayList2.size() - i;
-            if (i == requiredVideos() && size == requiredPhotos()) {
-                this.selectedMedia.clear();
-                this.selectedMedia.addAll(arrayList2);
-                this.manuallySelectedUris.clear();
-                if (z) {
-                    Iterator it2 = arrayList2.iterator();
-                    while (it2.hasNext()) {
-                        this.manuallySelectedUris.add(((MediaItem) it2.next()).uri.toString());
-                    }
-                }
-                showMediaConfirmation();
-                return;
-            }
-            sbAppend = new StringBuilder().append("Sélection incorrecte : ").append(requiredPhotos()).append(" photo(s) et ").append(requiredVideos());
-            str = " vidéo(s) sont nécessaires.";
-        }
-        Toast.makeText(this, sbAppend.append(str).toString(), ACTION_MANUAL_PICK).show();
-    }
-
-    private boolean validateGameSettings() {
-        if (selectedMode() != ACTION_RANDOM_PICK || selectedCount() >= 4) {
-            return true;
-        }
-        Toast.makeText(this, "Le mode Photos + vidéos nécessite au moins 4 médias.", ACTION_MANUAL_PICK).show();
-        this.countSpinner.setSelection(ACTION_MANUAL_PICK);
-        return false;
-    }
-
-    /* synthetic */ void m0x850cb3f5(View view) {
-        if (creatorNickname == null || creatorNickname.getText().toString().trim().isEmpty()) {
-            Toast.makeText(this, "Choisis un pseudo avant de continuer.", ACTION_MANUAL_PICK).show();
-            if (creatorNickname != null) creatorNickname.requestFocus();
-            return;
-        }
-        if (validateGameSettings()) {
-            this.pendingMediaAction = ACTION_MANUAL_PICK;
-            requestMediaAccessAndContinue();
-        }
-    }
-
-    /* synthetic */ void m1x3e844194(View view) {
-        if (creatorNickname == null || creatorNickname.getText().toString().trim().isEmpty()) {
-            Toast.makeText(this, "Choisis un pseudo avant de continuer.", ACTION_MANUAL_PICK).show();
-            if (creatorNickname != null) creatorNickname.requestFocus();
-            return;
-        }
-        if (validateGameSettings()) {
-            this.pendingMediaAction = ACTION_RANDOM_PICK;
-            requestMediaAccessAndContinue();
-        }
-    }
-
-    /* synthetic */ void m2xf7fbcf33(View view) {
-        showHome();
-    }
-
-    /* synthetic */ void m3xa98c853a(int i, View view) {
-        answerDemo(i);
-    }
-
-    /* synthetic */ void m4x71b684e3(View view) {
-        this.demoQuestionIndex += ACTION_MANUAL_PICK;
-        showDemoQuestion();
-    }
-
-    /* synthetic */ void m5lambda$showHome$0$orgfrancestudentphotorouletteMainActivity(View view) {
-        showCreateGame();
-    }
-
-    /* synthetic */ void m6lambda$showHome$1$orgfrancestudentphotorouletteMainActivity(View view) {
-        showJoinGame();
-    }
-
-    /* synthetic */ void m7x62dc5687(View view) {
-        String nickname = joinNicknameField.getText().toString().trim();
-        String code = joinCodeField.getText().toString().trim().toUpperCase(Locale.US);
-        if (nickname.isEmpty() || code.isEmpty()) {
-            Toast.makeText(this, "Renseigne ton pseudo et ton code de partie.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        game.useAvatar(gameAvatar, profile.imageFile());
-        joinOnline(nickname, code);
-    }
-
-    private void joinOnline(String nickname, String code) {
-        game.join(nickname, code, this::chooseMedia);
-    }
-
-    /** The game exists and its rules are known: only the photos are missing. */
-    void chooseMedia(String mode, int count, int poolCount) {
-        joiningExistingGame = true;
-        currentGameMode = mode;
-        currentMediaCount = count;
-        currentPoolCount = poolCount;
-        modeSpinner = null;
-        countSpinner = null;
-        selectedMedia.clear();
-        showJoinMediaChoice();
-    }
-
-    /* synthetic */ void m8xfc2407de(View view) {
-        chooseRandomMedia();
-    }
-
-    /* synthetic */ void m9xb59b957d(View view) {
-        ArrayList<MediaItem> drawn = drawMedia();
-        Settings.addPlayed(drawn);
-        if (joiningExistingGame) game.sendMedia(drawn);
-        else createOnlineGame(drawn);
-    }
-
-    /* synthetic */ void m10x6f13231c(View view) {
-        this.pendingMediaAction = ACTION_MANUAL_PICK;
-        requestMediaAccessAndContinue();
-    }
-
-    /* synthetic */ void m11x85cc6dfe(View view) {
-        startDemo();
-    }
-
-    @Override // android.app.Activity
-    protected void onActivityResult(int i, int i2, Intent intent) {
-        super.onActivityResult(i, i2, intent);
-        if (i == PICK_AVATAR && i2 == RESULT_OK && intent != null && intent.getData() != null) importAvatar(intent.getData());
-        if (i == PICK_MEDIA && i2 == -1 && intent != null) {
-            ArrayList<MediaItem> arrayList = new ArrayList<>();
-            if (intent.getClipData() != null) {
-                for (int i3 = 0; i3 < intent.getClipData().getItemCount(); i3 += ACTION_MANUAL_PICK) {
-                    arrayList.add(readMedia(intent.getClipData().getItemAt(i3).getUri()));
-                }
-            } else if (intent.getData() != null) {
-                arrayList.add(readMedia(intent.getData()));
-            }
-            validateAndShowSelection(arrayList, true);
-        }
-    }
-
-    @Override // android.app.Activity
-    protected void onCreate(Bundle bundle) {
-        super.onCreate(bundle);
-        Settings.init(this);
-        Ui.init(this);
-        profile = new Profile(this);
-        game = new OnlineGame(this);
-        showHome();
-        checkUpdate();
-    }
-
-    boolean onDemoTick() {
-        long jCurrentTimeMillis = this.demoQuestionDeadline - System.currentTimeMillis();
-        if (jCurrentTimeMillis <= 0) {
-            showDemoResult(-1, 0);
-            return false;
-        }
-        TextView textView = this.demoTimerView;
-        if (textView == null) {
-            return true;
-        }
-        textView.setText("Temps restant : " + ((jCurrentTimeMillis + 999) / 1000) + " s");
-        return true;
-    }
-
-    @Override // android.app.Activity
-    public void onRequestPermissionsResult(int i, String[] strArr, int[] iArr) {
-        super.onRequestPermissionsResult(i, strArr, iArr);
-        if (i != REQUEST_MEDIA_PERMISSION) {
-            return;
-        }
-        boolean z = iArr.length > 0;
-        int length = iArr.length;
-        for (int i2 = 0; i2 < length; i2 += ACTION_MANUAL_PICK) {
-            z = z && iArr[i2] == 0;
-        }
-        if (z) {
-            continueMediaAction();
-        } else {
-            Toast.makeText(this, "L'accès aux médias est nécessaire pour choisir des photos ou vidéos.", ACTION_MANUAL_PICK).show();
-        }
     }
 }

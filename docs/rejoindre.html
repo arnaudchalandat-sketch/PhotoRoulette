@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Rejoins la partie de Photo Roulette</title>
+    <meta name="description" content="On t’attend pour une partie de Photo Roulette, le jeu Android entre potes." />
+    <meta name="robots" content="noindex" />
+    <meta name="theme-color" content="#bba1ff" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="fr_FR" />
+    <meta property="og:title" content="On t’attend sur Photo Roulette" />
+    <meta property="og:description" content="Ouvre le lien pour rejoindre la partie." />
+    <meta property="og:image" content="https://arnaudchalandat-sketch.github.io/PhotoRoulette/partage.png" />
+    <script src="rejoindre.js" defer></script>
+  </head>
+  <body>
+    <main class="burst lilac invite">
+      <div class="wrap">
+        <h1 class="display">On t’attendait&nbsp;!</h1>
+ <div class="card">
+          <div id="with-code" hidden>
+            <p>Le code de la partie</p>
+     <p class="display code" id="code"></p>
+     <a class="button" id="open">Ouvrir dans l’appli</a>
+   </div>
+          <p id="without-code">Ce lien ne contient pas de code. Demande-le à celui qui a créé la partie.</p>
+        </div>
+        <div class="card">
+   <h2>Pas encore le jeu&nbsp;?</h2>
+          <p>Installe-le, puis reviens sur cette page. Android 8 ou plus, gratuit, sans compte.</p>
+   <a class="button rose" href="https://github.com/arnaudchalandat-sketch/PhotoRoulette/releases/latest/download/PhotoRoulette.apk">Télécharger l’APK</a>
+          <p><a href="./#installer">Comment l’installer</a></p>
+ </div>
+      </div>
+    </main>
+  </body>
+</html>

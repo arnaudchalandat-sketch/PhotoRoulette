@@ -6,7 +6,6 @@ import android.content.SharedPreferences;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -23,8 +22,11 @@ final class Settings {
     static final String SKIP_SCREENSHOTS = "skip_screenshots";
     static final String NO_REPEAT = "no_repeat";
     static final String REMEMBER_RULES = "remember_rules";
-    /** Rule of the next game: the photos played are drawn among a larger choice. */
-    static final String POOL = "rule_pool";
+    static final String MUSIC = "music";
+    static final String DARK = "dark";
+    static final String SYMBOLS = "symbols";
+    /** 0: as the phone, 1: French, 2: English. */
+    static final String LANGUAGE = "language";
     /** 0: any date, 1: last year, 2: last month. */
     static final String AGE = "age";
 
@@ -42,7 +44,7 @@ final class Settings {
     static boolean on(String key) {
         boolean byDefault = SOUND.equals(key) || VIBRATION.equals(key) || SCREEN_ON.equals(key)
                 || NO_REPEAT.equals(key) || REMEMBER_RULES.equals(key)
-                || POOL.equals(key);
+                || MUSIC.equals(key);
         return prefs.getBoolean(key, byDefault);
     }
 
@@ -58,15 +60,25 @@ final class Settings {
         prefs.edit().putInt(key, value).apply();
     }
 
+    static String text(String key, String byDefault) {
+        return prefs.getString(key, byDefault);
+    }
+
+    static void set(String key, String value) {
+        prefs.edit().putString(key, value).apply();
+    }
+
     static float textScale() {
         return on(BIG_TEXT) ? 1.15f : 1;
     }
 
-    /** Keeps what is not a preference: data counters and the photos already played. */
+    /** Keeps what is not a preference: counters, statistics, groups and the photos already played. */
     static void reset() {
         SharedPreferences.Editor editor = prefs.edit();
         for (String key : prefs.getAll().keySet()) {
-            if (!key.equals(PLAYED) && !key.startsWith("data ")) editor.remove(key);
+            boolean kept = key.equals(PLAYED) || key.equals("groups") || key.equals("news_seen") || key.equals("notice_seen")
+                    || key.startsWith("data ") || key.startsWith("stat ");
+            if (!kept) editor.remove(key);
         }
         editor.apply();
     }
@@ -75,9 +87,9 @@ final class Settings {
         return new HashSet<>(prefs.getStringSet(PLAYED, new HashSet<>()));
     }
 
-    static void addPlayed(List<MainActivity.MediaItem> items) {
+    static synchronized void addPlayed(MainActivity.MediaItem item) {
         Set<String> played = played();
-        for (MainActivity.MediaItem item : items) played.add(item.uri.toString());
+        played.add(item.uri.toString());
         prefs.edit().putStringSet(PLAYED, played).apply();
     }
 

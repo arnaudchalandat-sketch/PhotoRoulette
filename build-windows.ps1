@@ -24,16 +24,18 @@ Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$out\compiled-res", "$out\gen", "$out\linked", "$out\classes", "$out\dex", "$out\apk" | Out-Null
 
 & "$bt\aapt2.exe" compile --dir app\src\main\res -o "$out\compiled-res\resources.zip"
+if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
 & "$bt\aapt2.exe" link -o "$out\linked\base.apk" `
   --manifest app\src\main\AndroidManifest.xml `
   -I $platform `
   --java "$out\gen" `
   --min-sdk-version 26 `
   --target-sdk-version 35 `
-  --version-code 8 `
-  --version-name 0.5.0 `
+  --version-code 9 `
+  --version-name 0.6.0 `
   --auto-add-overlay `
   "$out\compiled-res\resources.zip"
+if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 if ($Owner) {
   $ownerKey = [IO.File]::ReadAllText("$PWD\signature\owner.key").Trim()

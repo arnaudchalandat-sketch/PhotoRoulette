@@ -9,6 +9,6 @@ final class OwnerGauge {
     private OwnerGauge() {
     }
 
-    static void attach(MainActivity activity, OnlineGame game, LinearLayout root) {
+    static void attach(MainActivity activity, LinearLayout root) {
     }
 }
