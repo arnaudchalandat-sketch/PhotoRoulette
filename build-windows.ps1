@@ -30,8 +30,8 @@ New-Item -ItemType Directory -Force "$out\compiled-res", "$out\gen", "$out\linke
   --java "$out\gen" `
   --min-sdk-version 26 `
   --target-sdk-version 35 `
-  --version-code 7 `
-  --version-name 0.4.0 `
+  --version-code 8 `
+  --version-name 0.5.0 `
   --auto-add-overlay `
   "$out\compiled-res\resources.zip"
 

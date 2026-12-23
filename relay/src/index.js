@@ -114,7 +114,7 @@ export class Room extends DurableObject {
   async create(code, hash, body) {
     if (this.game) return fail(409, 'code_taken');
     need(isInt(body.media_count, 3, 20) && isInt(body.response_seconds, 5, 120)
-      && isInt(body.next_delay_seconds, 0, 30), 'invalid_rules');
+      && isInt(body.next_delay_seconds, 0, 30) && isInt(body.pool_count ?? 0, 0, 60), 'invalid_rules');
     need(['automatic', 'host_controlled', 'all_confirm'].includes(body.progression), 'invalid_rules');
     this.sql.exec(`
       create table if not exists game (id integer primary key, data text not null);
@@ -125,6 +125,8 @@ export class Room extends DurableObject {
       code, status: 'waiting', media_count: body.media_count, response_seconds: body.response_seconds,
       next_delay_seconds: body.next_delay_seconds, progression: body.progression,
       screenshots_allowed: body.screenshots_allowed === true,
+      // Photos offered by each player: his phone draws among them and only sends media_count of them.
+      pool_count: body.pool_count ?? 0,
       players: [], media: [], round: null, emptySince: Date.now(), closeAt: null,
     };
     try {
@@ -182,7 +184,7 @@ export class Room extends DurableObject {
     }
     me.awaySince = Date.now();
     await this.changed();
-    return json({ player: me.id, status: game.status, mode: 'photos', media_count: game.media_count });
+    return json({ player: me.id, status: game.status, mode: 'photos', media_count: game.media_count, pool_count: game.pool_count ?? 0 });
   }
 
   // ---- Encrypted photos
@@ -461,6 +463,7 @@ export class Room extends DurableObject {
     const owners = new Set(this.active().map(player => player.id));
     const view = {
       status: game.status, mode: 'photos', progression: game.progression, media_count: game.media_count,
+      pool_count: game.pool_count ?? 0,
       response_seconds: game.response_seconds, screenshots_allowed: game.screenshots_allowed,
       me: me.id, is_host: game.host === me.id, has_key: me.hasKey, game_key: me.gameKey,
       needs_key: me.hasKey ? this.active().filter(player => !player.hasKey)

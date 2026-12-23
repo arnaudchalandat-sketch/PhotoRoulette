@@ -46,7 +46,7 @@ import java.util.concurrent.Executors;
 /** Online lobby, rounds and ranking. The server owns the game state and pushes it; this class displays it. */
 final class OnlineGame {
     interface Joined {
-        void onJoined(String mode, int mediaCount);
+        void onJoined(String mode, int mediaCount, int poolCount);
     }
 
     private interface Task {
@@ -231,7 +231,7 @@ final class OnlineGame {
         return keys.getString("public", null);
     }
 
-    void create(String nickname, int count, int responseSeconds, int delaySeconds,
+    void create(String nickname, int count, int poolCount, int responseSeconds, int delaySeconds,
             String progression, boolean screenshots, List<MainActivity.MediaItem> selection) {
                 if (busy) return;
                 busy = true;
@@ -241,6 +241,7 @@ final class OnlineGame {
                         String newCode = Crypto.newCode();
                         String newToken = tokenFor(newCode);
                         JSONObject body = new JSONObject().put("nickname", nickname).put("media_count", count)
+                                .put("pool_count", poolCount)
                                 .put("response_seconds", responseSeconds).put("next_delay_seconds", delaySeconds)
                                 .put("progression", progression).put("screenshots_allowed", screenshots)
                                 .put("public_key", publicKeyFor(newCode, true));
@@ -284,7 +285,7 @@ final class OnlineGame {
                     showLobby();
                     display();
                 } else {
-                    joined.onJoined(game.optString("mode", "photos"), game.optInt("media_count", 3));
+                    joined.onJoined(game.optString("mode", "photos"), game.optInt("media_count", 3), game.optInt("pool_count"));
                 }
             });
         });
@@ -690,7 +691,7 @@ final class OnlineGame {
         uploadFailed = false;
         prefs("current_game").edit().putString("code", code).putString("nickname", nickname).apply();
         sendAvatar();
-        activity.chooseMedia(state.optString("mode", "photos"), state.optInt("media_count", 3));
+        activity.chooseMedia(state.optString("mode", "photos"), state.optInt("media_count", 3), state.optInt("pool_count"));
     }
 
     private void updateRanking(JSONObject state) {
@@ -891,7 +892,8 @@ final class OnlineGame {
                 answers.add(answer);
                 row.addView(answer, Ui.params(0, -1, 1, activity.dp(4)));
             }
-            if (players.length() % 2 != 0) row.addView(new View(activity), Ui.params(0, 1, 1, activity.dp(4)));
+            // As tall as the row: with its own height, this filler would flatten the last player.
+            if (players.length() % 2 != 0) row.addView(new android.widget.Space(activity), Ui.params(0, -1, 1, activity.dp(4)));
         }
         addLeaveButton(layout);
         activity.setScreen(layout, Ui.PINK);

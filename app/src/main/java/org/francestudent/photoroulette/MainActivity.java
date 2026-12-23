@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     private static final int PICK_MEDIA = 42;
     private static final int PICK_AVATAR = 44;
     private static final int REQUEST_MEDIA_PERMISSION = 43;
+    private static final int MAX_POOL = 60;
     private Ui.Choice countSpinner;
     private final Handler demoHandler;
     private long demoQuestionDeadline;
@@ -58,12 +59,15 @@ public class MainActivity extends Activity {
     private Ui.Choice responseSpinner;
     private LinearLayout root;
     private CheckBox screenshotsCheckBox;
+    private CheckBox poolCheckBox;
     private TextView selectionStatus;
     private EditText creatorNickname;
     private EditText joinNicknameField;
     private EditText joinCodeField;
     private String currentGameMode;
     private int currentMediaCount;
+    /** Photos each player offers, or 0 when he chooses exactly those that are played. */
+    private int currentPoolCount;
     private boolean joiningExistingGame;
     private boolean homeShown;
     private Dialog photoDialog;
@@ -302,9 +306,10 @@ public class MainActivity extends Activity {
         ArrayList arrayList2 = new ArrayList();
         HashSet hashSet = new HashSet();
         int i2 = 0;
+        int wantedPhotos = requiredPhotos() + Math.max(0, poolCount() - selectedCount());
         for (MediaItem mediaItem : arrayList) {
             if (!hashSet.contains(mediaItem.uri.toString()) && (!mediaItem.video || i < requiredVideos())) {
-                if (mediaItem.video ? Videos.usable(this, mediaItem.uri) : i2 < requiredPhotos()) {
+                if (mediaItem.video ? Videos.usable(this, mediaItem.uri) : i2 < wantedPhotos) {
                     arrayList2.add(mediaItem);
                     hashSet.add(mediaItem.uri.toString());
                     if (mediaItem.video) {
@@ -312,13 +317,14 @@ public class MainActivity extends Activity {
                     } else {
                         i2 += ACTION_MANUAL_PICK;
                     }
-                    if (i == requiredVideos() && i2 == requiredPhotos()) {
+                    if (i == requiredVideos() && i2 == wantedPhotos) {
                         break;
                     }
                 }
             }
         }
-        if (arrayList2.size() != selectedCount()) {
+        // A small gallery offers what it has.
+        if (arrayList2.size() < selectedCount()) {
             Toast.makeText(this, "Pas assez de médias compatibles trouvés dans la galerie.", ACTION_MANUAL_PICK).show();
             return;
         }
@@ -529,6 +535,23 @@ public class MainActivity extends Activity {
         return currentMediaCount > 0 ? currentMediaCount : 3;
     }
 
+    /** Photos to offer in the current game; 0 without a draw. Only for games with photos alone. */
+    private int poolCount() {
+        if (selectedMode() != 0) return 0;
+        if (countSpinner == null) return currentPoolCount;
+        return poolCheckBox.isChecked() ? Math.max(15, selectedCount() * 2) : 0;
+    }
+
+    /** What is really played: a secret draw when the player offered more photos than needed. */
+    private ArrayList<MediaItem> drawMedia() {
+        ArrayList<MediaItem> drawn = new ArrayList<>(selectedMedia);
+        if (drawn.size() > selectedCount()) {
+            Collections.shuffle(drawn, new java.security.SecureRandom());
+            drawn.subList(selectedCount(), drawn.size()).clear();
+        }
+        return drawn;
+    }
+
     private int selectedMode() {
         if (this.modeSpinner != null) return this.modeSpinner.getSelectedItemPosition();
         if ("videos".equals(currentGameMode)) return ACTION_MANUAL_PICK;
@@ -602,6 +625,21 @@ public class MainActivity extends Activity {
         this.countSpinner = new Ui.Choice(this, counts.toArray(new String[0]), true);
         this.countSpinner.setSelection(1);
         what.addView(this.countSpinner);
+        this.poolCheckBox = new CheckBox(this);
+        poolCheckBox.setText("Garder la surprise");
+        Ui.styleBody(poolCheckBox, 18);
+        poolCheckBox.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.INK));
+        poolCheckBox.setMinHeight(dp(48));
+        poolCheckBox.setChecked(true);
+        what.addView(poolCheckBox);
+        TextView poolDetail = label("", 15);
+        what.addView(poolDetail);
+        Runnable describePool = () -> poolDetail.setText(poolCount() > 0
+                ? "Chacun propose " + poolCount() + " photos, le jeu en tire " + selectedCount() + " en secret."
+                : "Chacun choisit exactement les " + selectedCount() + " photos jouées.");
+        poolCheckBox.setOnCheckedChangeListener((box, checked) -> describePool.run());
+        countSpinner.setOnPick(position -> describePool.run());
+        describePool.run();
         this.root.addView(what);
 
         LinearLayout pace = cardLayout();
@@ -629,6 +667,7 @@ public class MainActivity extends Activity {
             nextDelaySpinner.setSelection(Settings.number("rule_delay", 0));
             progressionSpinner.setSelection(Settings.number("rule_next", 0));
             checkBox.setChecked(Settings.on("rule_screenshots"));
+            poolCheckBox.setChecked(Settings.on(Settings.POOL));
         }
 
         this.root.addView(label("Et maintenant, tes médias", 24));
@@ -878,7 +917,10 @@ public class MainActivity extends Activity {
     private void showMediaConfirmation() {
         this.root = baseLayout();
         this.root.addView(label("Alors, t'assumes ?", 34));
-        this.selectionStatus = label(selectionSummary() + ". Touche pour voir en grand.", 17);
+        boolean surprise = selectedMedia.size() > selectedCount();
+        this.selectionStatus = label(selectionSummary() + (surprise ? " proposées, seulement " + selectedCount()
+                + " seront jouées. Même toi, tu ne sauras pas lesquelles. Les autres restent sur ton téléphone."
+                : ". Touche pour voir en grand."), 17);
         this.root.addView(this.selectionStatus);
         int columns = selectedMedia.size() > 4 ? 3 : 2;
         LinearLayout row = null;
@@ -903,7 +945,7 @@ public class MainActivity extends Activity {
         Button pick = button("Choisir moi-même");
         pick.setOnClickListener(this::m10x6f13231c);
         this.root.addView(pick);
-        TextView warning = label("Une fois envoyés, plus moyen de les changer.", 15);
+        TextView warning = label("Une fois envoyées, plus moyen de les changer.", 15);
         warning.setGravity(android.view.Gravity.CENTER);
         this.root.addView(warning);
         Button leave = quietButton(joiningExistingGame ? "Quitter la partie" : "Tout annuler");
@@ -919,7 +961,7 @@ public class MainActivity extends Activity {
         return Integer.parseInt(((String) spinner.getSelectedItem()).split(" ")[0]);
     }
 
-    private void createOnlineGame() {
+    private void createOnlineGame(ArrayList<MediaItem> drawn) {
         String nickname = creatorNickname.getText().toString().trim();
         int progressionIndex = progressionSpinner.getSelectedItemPosition();
         String progression = progressionIndex == 0 ? "automatic"
@@ -930,8 +972,9 @@ public class MainActivity extends Activity {
         Settings.set("rule_delay", nextDelaySpinner.getSelectedItemPosition());
         Settings.set("rule_next", progressionSpinner.getSelectedItemPosition());
         Settings.set("rule_screenshots", screenshotsCheckBox.isChecked());
-        game.create(nickname, selectedCount(), spinnerNumber(responseSpinner, 20),
-                spinnerNumber(nextDelaySpinner, 3), progression, screenshotsCheckBox.isChecked(), selectedMedia);
+        Settings.set(Settings.POOL, poolCheckBox.isChecked());
+        game.create(nickname, selectedCount(), poolCount(), spinnerNumber(responseSpinner, 20),
+                spinnerNumber(nextDelaySpinner, 3), progression, screenshotsCheckBox.isChecked(), drawn);
     }
 
     private static int monsterIndex(String avatar) {
@@ -1103,8 +1146,10 @@ public class MainActivity extends Activity {
         int photos = requiredPhotos();
         String wanted = videos == 0 ? photos + " photos" : photos == 0 ? videos + " vidéos" : photos + " photos et " + videos + " vidéos";
         LinearLayout card = cardLayout();
-        card.addView(label(wanted, 28));
-        card.addView(label("C'est ce que tu mets en jeu. Tu pourras vérifier avant l'envoi.", 16));
+        boolean surprise = poolCount() > selectedCount();
+        card.addView(label(surprise ? poolCount() + " photos à proposer" : wanted, 28));
+        card.addView(label(surprise ? "Le jeu en tirera " + photos + " en secret, les autres restent sur ton téléphone. Tu pourras vérifier avant l'envoi."
+                : "C'est ce que tu mets en jeu. Tu pourras vérifier avant l'envoi.", 16));
         this.root.addView(card);
         Button random = primaryButton("Tirer au hasard (même pas peur)");
         random.setOnClickListener(v -> {
@@ -1201,6 +1246,17 @@ public class MainActivity extends Activity {
             }
         }
         int iSelectedCount = selectedCount();
+        if (poolCount() > 0) {
+            if (arrayList2.size() <= iSelectedCount || arrayList2.size() > MAX_POOL) {
+                Toast.makeText(this, "Choisis entre " + (iSelectedCount + 1) + " et " + MAX_POOL + " photos, idéalement "
+                        + poolCount() + ". Le jeu en tirera " + iSelectedCount + ".", Toast.LENGTH_LONG).show();
+                return;
+            }
+            selectedMedia.clear();
+            selectedMedia.addAll(arrayList2);
+            showMediaConfirmation();
+            return;
+        }
         if (arrayList2.size() != iSelectedCount) {
             str = i2 > 0 ? " " + i2 + " vidéo(s) refusée(s) : 30 secondes et 50 Mo maximum, format courant." : "";
             sbAppend = new StringBuilder().append("Il faut sélectionner exactement ").append(iSelectedCount).append(" média(s).");
@@ -1301,10 +1357,11 @@ public class MainActivity extends Activity {
     }
 
     /** The game exists and its rules are known: only the photos are missing. */
-    void chooseMedia(String mode, int count) {
+    void chooseMedia(String mode, int count, int poolCount) {
         joiningExistingGame = true;
         currentGameMode = mode;
         currentMediaCount = count;
+        currentPoolCount = poolCount;
         modeSpinner = null;
         countSpinner = null;
         selectedMedia.clear();
@@ -1316,9 +1373,10 @@ public class MainActivity extends Activity {
     }
 
     /* synthetic */ void m9xb59b957d(View view) {
-        Settings.addPlayed(selectedMedia);
-        if (joiningExistingGame) game.sendMedia(selectedMedia);
-        else createOnlineGame();
+        ArrayList<MediaItem> drawn = drawMedia();
+        Settings.addPlayed(drawn);
+        if (joiningExistingGame) game.sendMedia(drawn);
+        else createOnlineGame(drawn);
     }
 
     /* synthetic */ void m10x6f13231c(View view) {

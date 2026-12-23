@@ -11,7 +11,7 @@ Android 8 ou plus. Gratuit, sans pub, sans compte et sans service Google.
 ## Le jeu
 
 - De 2 à 10 joueurs, chacun sur son téléphone, avec un code de partie à 6 caractères
-- De 3 à 20 photos par joueur, tirées au hasard ou choisies à la main, toujours vérifiables avant l'envoi
+- De 3 à 20 photos jouées par joueur, tirées en secret parmi une quinzaine de photos proposées ; les autres ne quittent pas le téléphone. Le chef peut désactiver cette surprise
 - Temps de réponse, pause entre les manches et captures d'écran réglés par le chef
 - Retour dans la partie après une coupure, et bouton Rejouer à la fin
 - Avatars monstres ou photo de profil

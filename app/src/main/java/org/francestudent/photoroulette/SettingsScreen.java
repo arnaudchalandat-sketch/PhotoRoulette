@@ -53,7 +53,7 @@ final class SettingsScreen {
         LinearLayout about = section(root, "À propos");
         action(about, "Comment jouer", () -> message("Comment jouer",
                 "1. Le chef crée une partie et donne le code.\n\n"
-                + "2. Chacun met en jeu des photos de sa galerie.\n\n"
+                + "2. Chacun propose des photos de sa galerie. Le jeu en tire quelques-unes en secret, sauf si le chef a désactivé la surprise.\n\n"
                 + "3. Une photo s'affiche : devine à qui elle est. Plus tu réponds vite, plus tu marques.\n\n"
                 + "4. Le meilleur score gagne."));
         action(about, "Vie privée", () -> message("Vie privée",

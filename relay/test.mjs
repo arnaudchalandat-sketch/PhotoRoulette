@@ -83,11 +83,13 @@ try {
   let code = newCode();
   let [ana, bob, cleo] = ['Ana', 'Bob', 'Cleo'].map(name => new Player(name));
   check('unknown code refused', (await bob.join(newCode())).data.error === 'game_not_found');
-  check('game created', (await ana.create(code)).status === 201);
+  check('invalid pool refused', (await ana.create(newCode(), { pool_count: 61 })).data.error === 'invalid_rules');
+  check('game created', (await ana.create(code, { pool_count: 15 })).status === 201);
   check('code already used', (await cleo.create(code)).status === 409);
   await ana.connect();
   check('nickname already used', (await Object.assign(new Player('ana')).join(code)).data.error === 'nickname_already_used');
-  await bob.join(code); await bob.connect();
+  check('pool announced to guests', (await bob.join(code)).data.pool_count === 15); await bob.connect();
+  check('pool kept in the state', bob.state.pool_count === 15 && bob.state.media_count === 3);
   const waiting = await ana.until(state => state.needs_key.length === 1);
   await ana.call('share_key', { player: waiting.needs_key[0].id, data: 'wrapped' });
   check('game key delivered', (await bob.until(state => state.has_key)).game_key.data === 'wrapped');

@@ -23,6 +23,8 @@ final class Settings {
     static final String SKIP_SCREENSHOTS = "skip_screenshots";
     static final String NO_REPEAT = "no_repeat";
     static final String REMEMBER_RULES = "remember_rules";
+    /** Rule of the next game: the photos played are drawn among a larger choice. */
+    static final String POOL = "rule_pool";
     /** 0: any date, 1: last year, 2: last month. */
     static final String AGE = "age";
 
@@ -39,7 +41,8 @@ final class Settings {
 
     static boolean on(String key) {
         boolean byDefault = SOUND.equals(key) || VIBRATION.equals(key) || SCREEN_ON.equals(key)
-                || NO_REPEAT.equals(key) || REMEMBER_RULES.equals(key);
+                || NO_REPEAT.equals(key) || REMEMBER_RULES.equals(key)
+                || POOL.equals(key);
         return prefs.getBoolean(key, byDefault);
     }
 
